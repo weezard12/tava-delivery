@@ -132,6 +132,8 @@ MESSAGES: dict[str, tuple[int, str]] = {
     ),
     # Settings.
     "settings_invalid": (422, "ההגדרות לא נשמרו."),
+    "store_switch_unavailable": (409, "קונימבו המדומה לא מוגדר בשירות, אז אין למה לעבור."),
+    "store_switched": (409, "המחסן עבר לחנות אחרת. המסך מתעדכן, נסו שוב."),
     # Jobs.
     "job_not_found": (404, "המשימה לא נמצאה."),
     "job_not_retryable": (409, "אי אפשר לנסות שוב את המשימה הזו."),

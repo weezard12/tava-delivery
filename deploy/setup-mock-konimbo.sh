@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Switch the production warehouse service (tava-delivery) to the mock Konimbo store.
+# Run the mock Konimbo store next to Konimbo in the production warehouse service (tava-delivery).
+# An admin then switches the screens between the two on the warehouse settings screen.
 #
 # Run it on the Docker server as a user that can run docker:
 #
@@ -9,15 +10,17 @@
 # What it does:
 #   1. Creates the delivery_mock database in the existing PostgreSQL container, owned by the
 #      service's own database user. Nothing else in PostgreSQL changes.
-#   2. Reads the service's current settings from its running container, saves them as
-#      ~/tava-delivery-mock/runtime.env.konimbo (to switch back later), and writes the mock
-#      settings to ~/tava-delivery-mock/runtime.env. Both files are readable by you only.
+#   2. Reads the service's current settings from its running container and writes them, with
+#      the mock store's settings added, to ~/tava-delivery-mock/runtime.env (readable by you
+#      only). Konimbo's own settings stay as they are. An earlier version of this script
+#      replaced Konimbo with the mock store (TEVA_KONIMBO_URL); its settings are converted, and
+#      Konimbo's come back from the copy it kept in ~/tava-delivery-mock/runtime.env.konimbo.
 #   3. With the GitHub CLI (gh) signed in: stores that file as the RUNTIME_ENV secret of the
 #      production environment and starts the deploy. Without it: tells you what to paste.
 #   4. Waits for the mock store and the first import, and lists the mock orders.
 #
 # Running it again is safe: it skips what is already done. docs/operations.md ("Testing with
-# the mock Konimbo store") describes the same steps by hand, and the way back to Konimbo.
+# the mock Konimbo store") describes the same steps by hand, and how to remove the mock store.
 set -euo pipefail
 
 REPO=weezard12/tava-delivery
@@ -103,6 +106,8 @@ Done. Useful commands:
   docker exec $MOCK python -m teva_delivery.mock_konimbo list
   docker exec $MOCK python -m teva_delivery.mock_konimbo show 20001
 New orders reach the packing screen with the next import (every 2 minutes).
+Switch the screens between Konimbo and the mock store on the warehouse settings screen
+(admins only). Every warehouse screen says which one it serves.
 EOF
 }
 
@@ -135,23 +140,49 @@ fi
 say "2. The service's settings for the mock store"
 umask 077
 mkdir -p "$DIR"
-if [[ $(setting TEVA_KONIMBO_URL) == "$MOCK_URL" ]]; then
-  echo "The service already uses the mock store; keeping its token."
-  token=$(setting TEVA_KONIMBO_TOKEN)
-else
-  if [[ ! -e $DIR/runtime.env.konimbo ]]; then
-    printf '%s\n' "$current" > "$DIR/runtime.env.konimbo"
-    echo "Saved the current settings in $DIR/runtime.env.konimbo (to switch back to Konimbo)."
-  fi
-  token=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+LEGACY_KEYS=(TEVA_POSTGRES_DATABASE TEVA_KONIMBO_URL TEVA_KONIMBO_TOKEN TEVA_KONIMBO_WRITES)
+MOCK_KEYS=(TEVA_KONIMBO_MOCK_URL TEVA_KONIMBO_MOCK_TOKEN TEVA_KONIMBO_MOCK_DATABASE)
+# Every line of $1 except those setting the keys that follow.
+without() {
+  local lines=$1 key
+  shift
+  for key in "$@"; do
+    lines=$(printf '%s\n' "$lines" | grep -v -e "^$key=" || true)
+  done
+  printf '%s\n' "$lines" | grep -v '^$' || true
+}
+base=$current
+token=$(setting TEVA_KONIMBO_MOCK_TOKEN)
+if [[ -n $(setting TEVA_KONIMBO_URL) ]]; then
+  # The earlier script's settings: the mock store in Konimbo's place.
+  [[ -e $DIR/runtime.env.konimbo ]] ||
+    fail "The service runs on the mock store in Konimbo's place, and the copy of Konimbo's settings ($DIR/runtime.env.konimbo) is gone. Put Konimbo's TEVA_POSTGRES_DATABASE, TEVA_KONIMBO_TOKEN and TEVA_KONIMBO_WRITES back in RUNTIME_ENV by hand and remove TEVA_KONIMBO_URL."
+  saved=$(cat "$DIR/runtime.env.konimbo")
+  [[ -n $token ]] || token=$(setting TEVA_KONIMBO_TOKEN)
+  # Konimbo's database, token and writes as they were before; the rest as the service has it.
+  base=$(
+    without "$current" "${LEGACY_KEYS[@]}"
+    for key in TEVA_POSTGRES_DATABASE TEVA_KONIMBO_TOKEN TEVA_KONIMBO_WRITES; do
+      printf '%s\n' "$saved" | grep -e "^$key=" || true
+    done
+  )
+  echo "Converted the earlier settings: Konimbo's come back from $DIR/runtime.env.konimbo."
+elif [[ -n $token ]]; then
+  echo "The service already runs the mock store; keeping its token."
 fi
+konimbo_db=$(printf '%s\n' "$base" | awk 'index($0, "TEVA_POSTGRES_DATABASE=") == 1 { print substr($0, 24); exit }')
+[[ $konimbo_db != "$MOCK_DB" ]] ||
+  fail "Konimbo's settings use the $MOCK_DB database (TEVA_POSTGRES_DATABASE); give Konimbo a database of its own."
+[[ -n $token ]] || token=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 {
-  printf '%s\n' "$current" | grep -v -e '^TEVA_POSTGRES_DATABASE=' -e '^TEVA_KONIMBO_URL=' \
-    -e '^TEVA_KONIMBO_TOKEN=' -e '^TEVA_KONIMBO_WRITES=' -e '^$' || true
-  printf '%s\n' "TEVA_POSTGRES_DATABASE=$MOCK_DB" "TEVA_KONIMBO_URL=$MOCK_URL" \
-    "TEVA_KONIMBO_TOKEN=$token" "TEVA_KONIMBO_WRITES=true"
+  without "$base" "${MOCK_KEYS[@]}" TEVA_KONIMBO_URL
+  printf '%s\n' "TEVA_KONIMBO_MOCK_URL=$MOCK_URL" "TEVA_KONIMBO_MOCK_TOKEN=$token" \
+    "TEVA_KONIMBO_MOCK_DATABASE=$MOCK_DB"
 } > "$DIR/runtime.env"
 echo "Wrote $DIR/runtime.env ($(wc -l < "$DIR/runtime.env") settings)."
+if ! grep -Eq '^TEVA_KONIMBO_TOKEN=.' "$DIR/runtime.env"; then
+  echo "Konimbo has no token (TEVA_KONIMBO_TOKEN), so the screens start on the mock store."
+fi
 
 say "3. RUNTIME_ENV and the deploy"
 if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then

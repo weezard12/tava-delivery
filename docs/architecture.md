@@ -27,7 +27,10 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
 - `services/`: the use cases. `work` (queue, claiming, navigation), `packing` (actions),
   `voice`, `completion` (what happens after packing), `shipments`, `printing`, `jobs` (Konimbo
   writes and finding the shipment number), `sync` (the import), `duplicates`, `aliases`,
-  `overview` (readiness, settings), `worker` (the outbox runner).
+  `overview` (readiness, settings), `worker` (the outbox runner), and `stores`: with the mock
+  Konimbo store next to Konimbo (live mode, `TEVA_KONIMBO_MOCK_URL`), each store has its own
+  database, providers, services and worker, and the screens serve the one an admin chose
+  (`docs/konimbo.md`, "The mock store").
 - `api/`: FastAPI routers, the request-ID middleware and the error handlers.
 
 ## A packing unit
@@ -69,6 +72,8 @@ the history of every order is kept.
 
 Services publish `{"type": "fulfillment", "id", "version"}` and `{"type": "queue"}` after
 their transaction commits. `/api/v1/events` (WebSocket) forwards them; the screen refetches.
+Each event names its store (`"store"`), and a screen hears only the store it serves; a switch
+of store sends `{"type": "store", "active"}`, and the screen refetches everything.
 
 ## Privacy
 

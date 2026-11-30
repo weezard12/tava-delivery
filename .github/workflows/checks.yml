@@ -112,7 +112,7 @@ jobs:
           done
           docker compose -f deploy/compose.yml -f deploy/compose.database.yml \
             up --build --pull never --wait --wait-timeout 60
-      - name: Start Compose in live mode against the mock Konimbo store and wait for an import
+      - name: Start Compose in live mode with the mock Konimbo store next to Konimbo and wait for an import
         env:
           COMPOSE_PROJECT_NAME: teva-delivery-ci-live
           TEVA_STACK: teva-ci-live
@@ -127,17 +127,18 @@ jobs:
           TEVA_AUTH_URL=http://teva-auth:8002
           TEVA_AUTH_SERVICE_KEY=ci-live-only-service-key-0123456789
           TEVA_POSTGRES_HOST=ci-postgres
-          TEVA_POSTGRES_DATABASE=delivery_mock
+          TEVA_POSTGRES_DATABASE=delivery
           TEVA_POSTGRES_USER=delivery
           TEVA_POSTGRES_PASSWORD=ci-only-database-password
-          TEVA_KONIMBO_URL=http://teva-konimbo-mock:8000/v1
-          TEVA_KONIMBO_TOKEN=ci-only-mock-konimbo-token
-          TEVA_KONIMBO_WRITES=true
+          TEVA_KONIMBO_MOCK_URL=http://teva-konimbo-mock:8000/v1
+          TEVA_KONIMBO_MOCK_TOKEN=ci-only-mock-konimbo-token
+          TEVA_KONIMBO_MOCK_DATABASE=delivery_mock
           ENV
           compose=(docker compose -f deploy/compose.yml -f deploy/compose.database.yml
                    -f deploy/compose.konimbo-mock.yml)
           "${compose[@]}" up --build --pull never --wait --wait-timeout 90
-          # The worker imports at start: the mock store's orders arrive within seconds.
+          # The worker imports at start: the mock store's orders arrive within seconds, in the
+          # mock store's own database. Without a Konimbo token, the screens serve the mock store.
           for _ in $(seq 30); do
             imported=$(docker exec ci-postgres psql --username delivery --dbname delivery_mock \
               --tuples-only --no-align --command 'SELECT count(*) FROM orders' 2>/dev/null || true)
@@ -146,6 +147,10 @@ jobs:
           done
           echo "Orders imported from the mock store: ${imported:-0}"
           [[ ${imported:-0} -gt 0 ]]
+          konimbo=$(docker exec ci-postgres psql --username delivery --dbname delivery \
+            --tuples-only --no-align --command 'SELECT count(*) FROM orders')
+          echo "Orders in Konimbo's database: $konimbo"
+          [[ $konimbo -eq 0 ]]
           "${compose[@]}" exec -T konimbo-mock python -m teva_delivery.mock_konimbo add 2
           "${compose[@]}" exec -T konimbo-mock python -m teva_delivery.mock_konimbo list
       - name: Show the live-mode container log
@@ -275,6 +280,12 @@ jobs:
           : "${RUNTIME_ENV:?Set RUNTIME_ENV in the GitHub environment}"
           umask 077
           printf '%s\n' "$RUNTIME_ENV" | sed 's/\r$//' > deploy/runtime.env
+          # TEVA_KONIMBO_URL pointed the only store at the mock store; the service now refuses it.
+          # Stop before touching the running service, which keeps working as it is.
+          if grep -Eq '^TEVA_KONIMBO_URL=[^[:space:]]' deploy/runtime.env; then
+            echo '::error::RUNTIME_ENV still has TEVA_KONIMBO_URL, which this version no longer accepts. The running service was left as it is. On the server, run deploy/setup-mock-konimbo.sh once: it moves the mock store to TEVA_KONIMBO_MOCK_URL next to Konimbo, stores the new RUNTIME_ENV and deploys (docs/operations.md).'
+            exit 1
+          fi
           if [[ $TEVA_MODE == live ]] && ! awk -F= '
             $1 == "TEVA_AUTH_URL" { url = length($0) > length($1) + 1 }
             $1 == "TEVA_AUTH_SERVICE_KEY" { key = length($0) > length($1) + 1 }
@@ -303,12 +314,12 @@ jobs:
             STT_TOKEN=$(awk 'index($0, "TEVA_STT_TOKEN=") == 1 { print substr($0, 16) }' deploy/runtime.env)
             export STT_TOKEN
           fi
-          if grep -Eq '^TEVA_KONIMBO_URL=http://teva-konimbo-mock[:/]' deploy/runtime.env; then
+          if grep -Eq '^TEVA_KONIMBO_MOCK_URL=http://teva-konimbo-mock[:/]' deploy/runtime.env; then
             compose+=(-f deploy/compose.konimbo-mock.yml)
             # The mock store checks the token the service sends, and gets nothing else.
-            KONIMBO_MOCK_TOKEN=$(awk 'index($0, "TEVA_KONIMBO_TOKEN=") == 1 { print substr($0, 20) }' deploy/runtime.env)
+            KONIMBO_MOCK_TOKEN=$(awk 'index($0, "TEVA_KONIMBO_MOCK_TOKEN=") == 1 { print substr($0, 25) }' deploy/runtime.env)
             if [[ -z $KONIMBO_MOCK_TOKEN ]]; then
-              echo 'The mock Konimbo store needs TEVA_KONIMBO_TOKEN (any value) in RUNTIME_ENV.' >&2
+              echo 'The mock Konimbo store needs TEVA_KONIMBO_MOCK_TOKEN (any value) in RUNTIME_ENV.' >&2
               exit 1
             fi
             export KONIMBO_MOCK_TOKEN

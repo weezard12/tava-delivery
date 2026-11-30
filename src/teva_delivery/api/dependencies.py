@@ -12,15 +12,31 @@ from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
 from ..providers.workspace_auth import verify_session
 from ..services.container import Services
+from ..services.stores import Stores
 
 DEMO_USER = re.compile(r"[A-Za-z0-9._@-]{1,64}")
 
 
+def get_stores(connection: HTTPConnection) -> Stores:
+    stores: Stores = connection.app.state.stores
+    return stores
+
+
 def get_services(connection: HTTPConnection) -> Services:
-    services: Services = connection.app.state.services
+    """The services of the store the screens serve now (Konimbo or the mock store).
+
+    A screen names the store it shows in ``X-Teva-Store``. After an admin switched stores, a
+    request from a screen that still shows the other one is refused rather than run against
+    an order of the wrong store; the screen refetches and carries on.
+    """
+    services = get_stores(connection).active()
+    shown = connection.headers.get("x-teva-store")
+    if shown and shown != services.context.store_kind:
+        raise ServiceError("store_switched")
     return services
 
 
+type StoresDep = Annotated[Stores, Depends(get_stores)]
 type ServicesDep = Annotated[Services, Depends(get_services)]
 
 

@@ -138,7 +138,7 @@ class Sync:
         with self.context.db.session() as session:
             row = session.get(RuntimeSetting, STORE_KEY)
             recorded = row.value.get("kind") if row is not None else None
-        if recorded is None or recorded == self.context.settings.store_kind:
+        if recorded is None or recorded == self.context.store_kind:
             return None
         return str(recorded)
 
@@ -147,7 +147,7 @@ class Sync:
             session.add(
                 RuntimeSetting(
                     key=STORE_KEY,
-                    value={"kind": self.context.settings.store_kind},
+                    value={"kind": self.context.store_kind},
                     updated_at=self.context.now(),
                     updated_by=SYSTEM_ACTOR,
                 )

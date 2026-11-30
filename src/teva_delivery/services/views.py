@@ -286,15 +286,23 @@ class Readiness(BaseModel):
     ready: bool
     missing: list[str]
     writes: bool | None = None
+    # Why a service is not in use, when nothing is missing: "mock_store" (the mock Konimbo
+    # store never reaches Cargo or the label printer).
+    note: str | None = None
 
 
 class InfoView(BaseModel):
     mode: Literal["demo", "live"]
     version: str
     timezone: str
+    # The store the screens serve now: the demo store, Konimbo, or the mock Konimbo store
+    # (teva_delivery.mock_konimbo, invented orders only).
+    store: Literal["demo", "konimbo", "mock"] = "konimbo"
+    # Konimbo (or the demo store), and the mock store when the service runs one next to it.
     konimbo: Readiness
-    # The store is the mock store (teva_delivery.mock_konimbo), not Konimbo: test orders only.
-    konimbo_mock: bool = False
+    konimbo_mock: Readiness | None = None
+    # An admin can switch the screens between Konimbo and the mock store.
+    store_switch: bool = False
     cargo: Readiness
     printer: Readiness
     speech: Readiness

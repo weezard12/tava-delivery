@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..core.clock import Clock, utc_now
-from ..core.config import Settings
+from ..core.config import Settings, StoreKind
 from ..domain.ports import Carrier, Interpreter, LabelPrinter, OrderStore, Transcriber
 from ..persistence.database import Database
 from .events import EventBus
@@ -27,10 +27,18 @@ class Context:
     providers: Providers
     events: EventBus = field(default_factory=EventBus)
     clock: Clock = utc_now
+    # The store whose orders this context's database holds; by default the mode's own store.
+    store: StoreKind | None = None
     runtime: RuntimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
         self.runtime = RuntimeConfig(self.settings, self.db)
+        if self.store is None:
+            self.store = "demo" if self.settings.mode == "demo" else "konimbo"
+
+    @property
+    def store_kind(self) -> StoreKind:
+        return self.store or ("demo" if self.settings.mode == "demo" else "konimbo")
 
     def now(self) -> datetime:
         return self.clock()
@@ -45,8 +53,8 @@ class Context:
 
     @property
     def store_dry_run(self) -> bool:
-        """Konimbo writes are recorded but not sent. Demo mode writes to the demo store."""
-        return not self.demo and not self.settings.konimbo_writes
+        """Konimbo writes are recorded but not sent. The demo and mock stores always take them."""
+        return self.store_kind == "konimbo" and not self.settings.konimbo_writes
 
     @property
     def can_create_shipments(self) -> bool:

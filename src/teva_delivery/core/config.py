@@ -22,6 +22,14 @@ _SERVICE_KEY = re.compile(r"[!-~]{32,512}")
 MIN_SYNC_INTERVAL = 30
 
 KONIMBO_URL = "https://api.konimbo.co.il/v1"
+SQLITE_FILES = {
+    "demo": "delivery.sqlite3",
+    "konimbo": "delivery.sqlite3",
+    "mock": "delivery-mock.sqlite3",
+}
+
+# Where orders come from: the demo store (demo mode), Konimbo, or the mock Konimbo store.
+type StoreKind = Literal["demo", "konimbo", "mock"]
 
 
 class ShippingRule(BaseModel):
@@ -80,10 +88,15 @@ class Settings(BaseSettings):
 
     # Konimbo, the store. Konimbo stays the source of every commercial fact.
     konimbo_token: SecretStr = SecretStr("")
-    # Konimbo's API by default. For tests, the mock store (teva_delivery.mock_konimbo), for
-    # example http://teva-konimbo-mock:8000/v1; the screen then says the store is a mock.
-    konimbo_url: AnyHttpUrl | None = None
     konimbo_writes: bool = False
+    # Live mode only: the mock Konimbo store (teva_delivery.mock_konimbo) next to the real one,
+    # for tests and trials, with invented orders in a database of its own. An admin switches
+    # the screens between the two on the settings screen. Writes to the mock are always on.
+    konimbo_mock_url: AnyHttpUrl | None = None
+    konimbo_mock_token: SecretStr = SecretStr("")
+    konimbo_mock_database: str = Field(default="delivery_mock", min_length=1, max_length=63)
+    # No longer used (it pointed the only store at the mock); set, it stops the service.
+    konimbo_url: str | None = None
     konimbo_status_awaiting_inventory: str = "ממתין למלאי"
     konimbo_status_consolidation: str = "איחוד הזמנות"
     konimbo_status_urgent: str = "מיוחדים דחופים"
@@ -168,6 +181,7 @@ class Settings(BaseSettings):
     @field_validator(
         "auth_url",
         "konimbo_url",
+        "konimbo_mock_url",
         "printer_url",
         "stt_url",
         "cargo_customer_code_express",
@@ -234,6 +248,16 @@ class Settings(BaseSettings):
         )
         if any(postgres) and not all(postgres):
             raise ValueError("Set TEVA_POSTGRES_HOST, _DATABASE, _USER and _PASSWORD together.")
+        if self.konimbo_url:
+            raise ValueError(
+                "TEVA_KONIMBO_URL is no longer used: the mock store now runs next to Konimbo. "
+                "Set TEVA_KONIMBO_MOCK_URL, TEVA_KONIMBO_MOCK_TOKEN and "
+                "TEVA_KONIMBO_MOCK_DATABASE instead (deploy/setup-mock-konimbo.sh does it)."
+            )
+        if self.konimbo_mock_url is not None and not self.konimbo_mock_token.get_secret_value():
+            raise ValueError("TEVA_KONIMBO_MOCK_URL requires TEVA_KONIMBO_MOCK_TOKEN.")
+        if self.konimbo_mock_database == self.postgres_database:
+            raise ValueError("TEVA_KONIMBO_MOCK_DATABASE must differ from TEVA_POSTGRES_DATABASE.")
         if self.ai_provider == "anthropic" and not self.anthropic_api_key.get_secret_value():
             raise ValueError("TEVA_AI_PROVIDER=anthropic requires TEVA_ANTHROPIC_API_KEY.")
         return self
@@ -244,6 +268,10 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> URL | Path:
+        return self.database_url_for("demo" if self.mode == "demo" else "konimbo")
+
+    def database_url_for(self, store: StoreKind) -> URL | Path:
+        """The database of one store's orders. The mock store never shares Konimbo's."""
         if self.postgres_configured:
             return URL.create(
                 "postgresql+psycopg",
@@ -251,10 +279,10 @@ class Settings(BaseSettings):
                 password=self.postgres_password.get_secret_value(),
                 host=self.postgres_host,
                 port=self.postgres_port,
-                database=self.postgres_database,
+                database=self.konimbo_mock_database if store == "mock" else self.postgres_database,
                 query={"sslmode": self.postgres_sslmode},
             )
-        return self.data_dir / "delivery.sqlite3"
+        return self.data_dir / SQLITE_FILES[store]
 
     @cached_property
     def zone(self) -> ZoneInfo:
@@ -265,20 +293,13 @@ class Settings(BaseSettings):
         return bool(self.konimbo_token.get_secret_value())
 
     @property
-    def konimbo_base_url(self) -> str:
-        return str(self.konimbo_url).rstrip("/") if self.konimbo_url else KONIMBO_URL
+    def konimbo_mock_configured(self) -> bool:
+        """The mock store runs next to Konimbo (live mode only)."""
+        return self.mode == "live" and self.konimbo_mock_url is not None
 
     @property
-    def konimbo_mock(self) -> bool:
-        """The store is not Konimbo's own API (the mock store, for tests)."""
-        return self.konimbo_base_url != KONIMBO_URL
-
-    @property
-    def store_kind(self) -> Literal["demo", "mock", "konimbo"]:
-        """Where the orders come from. A database keeps the orders of one store only."""
-        if self.mode == "demo":
-            return "demo"
-        return "mock" if self.konimbo_mock else "konimbo"
+    def konimbo_mock_base_url(self) -> str:
+        return str(self.konimbo_mock_url).rstrip("/") if self.konimbo_mock_url else ""
 
     @property
     def cargo_configured(self) -> bool:

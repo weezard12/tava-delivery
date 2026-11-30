@@ -13,16 +13,22 @@ from ...services.views import (
     SyncRunView,
     SyncView,
 )
-from ..dependencies import Actor, Admin, Credentials, ServicesDep
-from .schemas import AliasBody, BatchBody, DecisionBody, LinkShipmentBody, SettingsBody
+from ..dependencies import Actor, Admin, Credentials, ServicesDep, StoresDep
+from .schemas import AliasBody, BatchBody, DecisionBody, LinkShipmentBody, SettingsBody, StoreBody
 
 router = APIRouter()
 
 
 @router.get("/info")
-def info(services: ServicesDep, actor: Actor) -> InfoView:
+def info(stores: StoresDep, actor: Actor) -> InfoView:
     """What is connected, what is missing, and the names the screen shows."""
-    return services.overview.info()
+    return stores.info()
+
+
+@router.put("/store")
+def switch_store(stores: StoresDep, actor: Admin, body: StoreBody) -> InfoView:
+    """Serve Konimbo or the mock Konimbo store on every screen (when the mock store runs)."""
+    return stores.switch(actor, body.store)
 
 
 # Shipments.

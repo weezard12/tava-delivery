@@ -60,7 +60,7 @@ class Overview:
         config = context.config()
         demo = context.demo
 
-        konimbo_missing = [] if providers.store else ["TEVA_KONIMBO_TOKEN"]
+        mock = context.store_kind == "mock"
         cargo_missing: list[str] = []
         if providers.carrier is None:
             cargo_missing.append("TEVA_CARGO_TOKEN")
@@ -74,22 +74,23 @@ class Overview:
             printer_missing.append("TEVA_PRINTER_URL")
         if not config.label_printer_id:
             printer_missing.append("label_printer_id")
+        unused = Readiness(ready=False, missing=[], note="mock_store")
         return InfoView(
             mode=settings.mode,
             version=__version__,
             timezone=settings.timezone,
-            konimbo=Readiness(
-                ready=providers.store is not None,
-                missing=konimbo_missing,
-                writes=not context.store_dry_run,
-            ),
-            konimbo_mock=not demo and settings.konimbo_mock,
-            cargo=Readiness(
+            store=context.store_kind,
+            konimbo=self.store_readiness(),
+            cargo=unused
+            if mock
+            else Readiness(
                 ready=not cargo_missing,
                 missing=cargo_missing,
                 writes=context.can_create_shipments,
             ),
-            printer=Readiness(ready=context.can_print_labels, missing=printer_missing),
+            printer=unused
+            if mock
+            else Readiness(ready=context.can_print_labels, missing=printer_missing),
             speech=Readiness(
                 ready=providers.transcriber is not None,
                 missing=[] if providers.transcriber else ["TEVA_STT_URL"],
@@ -114,6 +115,15 @@ class Overview:
                 "note": config.note_title,
             },
             voice_examples=list(HelpText().examples),
+        )
+
+    def store_readiness(self) -> Readiness:
+        """Whether this context's store is connected, and whether writes reach it."""
+        context = self.context
+        ready = context.providers.store is not None
+        name = "TEVA_KONIMBO_MOCK_TOKEN" if context.store_kind == "mock" else "TEVA_KONIMBO_TOKEN"
+        return Readiness(
+            ready=ready, missing=[] if ready else [name], writes=not context.store_dry_run
         )
 
     def sync_view(self) -> SyncView:

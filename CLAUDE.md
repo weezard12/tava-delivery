@@ -20,8 +20,9 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
 - `src/teva_delivery/providers/` - Konimbo, Cargo, teva-printer, workspace sign-in, speech,
   Claude, and the demo providers; `factory.py` builds what the settings configure.
 - `src/teva_delivery/services/` - the use cases (`work`, `packing`, `voice`, `completion`,
-  `shipments`, `printing`, `jobs`, `sync`, `duplicates`, `aliases`, `overview`, `worker`) and
-  `container.py`, which wires them.
+  `shipments`, `printing`, `jobs`, `sync`, `duplicates`, `aliases`, `overview`, `worker`),
+  `container.py`, which wires them, and `stores.py`: the mock Konimbo store next to Konimbo,
+  each with its own database and services, and the one the screens serve.
 - `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`),
   dependencies (sign-in), error handlers, the request-ID middleware.
 - `src/teva_delivery/mock_konimbo/` - a mock Konimbo store for tests and trials (its own
