@@ -293,6 +293,8 @@ class InfoView(BaseModel):
     version: str
     timezone: str
     konimbo: Readiness
+    # The store is the mock store (teva_delivery.mock_konimbo), not Konimbo: test orders only.
+    konimbo_mock: bool = False
     cargo: Readiness
     printer: Readiness
     speech: Readiness

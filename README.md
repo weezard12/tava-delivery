@@ -47,6 +47,10 @@ Demo mode serves invented orders from an in-memory store, a fake Cargo and a fak
 and plays Konimbo's Cargo integration, so the whole flow runs with nothing leaving the
 process. The API is documented at `/api/docs`.
 
+To try live mode without the real store, run the mock Konimbo store
+(`python -m teva_delivery.mock_konimbo serve`) and point `TEVA_KONIMBO_URL` at it; the
+"mock store" section of [docs/konimbo.md](docs/konimbo.md) explains it.
+
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): layers, states, jobs, and how double work is prevented.

@@ -4,6 +4,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import Settings
 from teva_delivery.domain.enums import Action
@@ -70,3 +74,16 @@ def settle(services: Services, clock: ManualClock, *, rounds: int = 8, step: flo
 
 def steps(view: FulfillmentView) -> dict[str, str]:
     return {step.key: step.state for step in view.steps}
+
+
+def app_transport(app: FastAPI) -> httpx.MockTransport:
+    """Send a client's requests to an app in this process, as they would go over the network."""
+    inner = TestClient(app, base_url="http://konimbo.test")
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        answer = inner.request(
+            request.method, str(request.url), content=request.content, headers=request.headers
+        )
+        return httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+    return httpx.MockTransport(forward)

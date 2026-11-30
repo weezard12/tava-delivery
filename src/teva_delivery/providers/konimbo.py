@@ -22,13 +22,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from ..core.config import KONIMBO_URL
 from ..domain.enums import LineKind
 from ..domain.errors import ProviderError
 from ..domain.ports import ProductInfo, StoreLine, StoreOrder, StoreStatus
 
 logger = logging.getLogger("teva_delivery.konimbo")
 
-BASE_URL = "https://api.konimbo.co.il/v1"
+BASE_URL = KONIMBO_URL
 ORDER_FIELDS = (
     "id,payment_status,name,email,phone,address,note,total_price,status_option_title,"
     "created_at,items,upgrades,shipping,statuses"

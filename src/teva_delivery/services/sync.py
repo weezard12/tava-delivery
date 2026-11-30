@@ -40,6 +40,7 @@ from ..persistence.models import (
     Note,
     Order,
     Product,
+    RuntimeSetting,
     StatusOption,
     SyncRun,
 )
@@ -49,6 +50,9 @@ from .records import audit, changed, log_event, move
 from .warehouse_config import WarehouseConfig
 
 logger = logging.getLogger("teva_delivery.sync")
+
+# The runtime setting that names the store this database's orders came from.
+STORE_KEY = "store"
 
 # States in which a re-import may still change what the employee sees.
 OPEN = (
@@ -92,6 +96,8 @@ class Sync:
         error: str | None = None
         if store is None:
             return self._record(started, "skipped", "konimbo_not_configured", counts)
+        if self.store_conflict() is not None:
+            return self._record(started, "failed", "store_changed", counts)
         config = context.config()
         created_after = started - timedelta(days=context.settings.import_days)
         seen: dict[str, StoreOrder] = {}
@@ -107,6 +113,8 @@ class Sync:
                 break
         counts["seen"] = len(seen)
         with context.db.session(write=True) as session:
+            if seen:
+                self._claim_store(session)
             for order in seen.values():
                 outcome = self._upsert(session, order, config)
                 counts[outcome] += 1
@@ -117,6 +125,33 @@ class Sync:
         self._fetch_images()
         outcome = "succeeded" if complete else ("partial" if seen else "failed")
         return self._record(started, outcome, error, counts)
+
+    # The store this database belongs to.
+
+    def store_conflict(self) -> str | None:
+        """The store this database's orders came from, when it is not the configured one.
+
+        Order numbers of the demo store, the mock store and Konimbo can be the same, so orders
+        and their pending writes must never meet in one database: a status meant for a test
+        order would reach a real order with that number.
+        """
+        with self.context.db.session() as session:
+            row = session.get(RuntimeSetting, STORE_KEY)
+            recorded = row.value.get("kind") if row is not None else None
+        if recorded is None or recorded == self.context.settings.store_kind:
+            return None
+        return str(recorded)
+
+    def _claim_store(self, session: Session) -> None:
+        if session.get(RuntimeSetting, STORE_KEY) is None:
+            session.add(
+                RuntimeSetting(
+                    key=STORE_KEY,
+                    value={"kind": self.context.settings.store_kind},
+                    updated_at=self.context.now(),
+                    updated_by=SYSTEM_ACTOR,
+                )
+            )
 
     def _record(
         self, started: datetime, outcome: str, error: str | None, counts: dict[str, int]

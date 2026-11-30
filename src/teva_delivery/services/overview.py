@@ -83,6 +83,7 @@ class Overview:
                 missing=konimbo_missing,
                 writes=not context.store_dry_run,
             ),
+            konimbo_mock=not demo and settings.konimbo_mock,
             cargo=Readiness(
                 ready=not cargo_missing,
                 missing=cargo_missing,
