@@ -1,5 +1,6 @@
 """Helpers the tests share: settings, the container, and walking an order through packing."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,28 @@ YOSSI = Principal("yossi")
 ADMIN = Principal("manager", "admin")
 NO_CREDENTIALS = PrintCredentials()
 
+# The workspace auth service, faked: two sessions, an admin's and an employee's.
+ADMIN_TOKEN = "a" * 32
+USER_TOKEN = "u" * 32
+COOKIE = "__Host-teva_session"
+ORIGIN = "https://teva.example"
+
+
+def auth_service(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    accounts = {ADMIN_TOKEN: ("manager", "admin"), USER_TOKEN: ("dana", "user")}
+    if body["token"] not in accounts:
+        return httpx.Response(401)
+    if body["method"] != "GET" and body["csrf_token"] != "csrf":
+        return httpx.Response(403)
+    account, role = accounts[body["token"]]
+    return httpx.Response(200, json={"id": account, "role": role})
+
+
+def headers(token: str = USER_TOKEN) -> dict[str, str]:
+    """A signed-in request's cookie and CSRF headers."""
+    return {"Cookie": f"{COOKIE}={token}", "Origin": ORIGIN, "X-CSRF-Token": "csrf"}
+
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     values: dict[str, Any] = {
@@ -37,6 +60,28 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[call-arg]  # pydantic-settings option
+
+
+MOCK_TOKEN = "mock-konimbo-token"
+MOCK_URL = "http://teva-konimbo-mock:8000/v1/"
+
+
+def live_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    """Live mode with the mock Konimbo store next to Konimbo. Tests give it SQLite databases."""
+    values: dict[str, Any] = {
+        "mode": "live",
+        "auth_disabled": False,
+        "auth_url": "http://auth.internal",
+        "auth_service_key": "k" * 40,
+        "postgres_host": "db",
+        "postgres_database": "delivery",
+        "postgres_user": "delivery",
+        "postgres_password": "not-used-sqlite-instead",
+        "konimbo_mock_url": MOCK_URL,
+        "konimbo_mock_token": MOCK_TOKEN,
+    }
+    values.update(overrides)
+    return make_settings(tmp_path, **values)
 
 
 def build(settings: Settings, clock: ManualClock, providers: Providers | None = None) -> Services:

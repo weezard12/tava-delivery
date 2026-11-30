@@ -16,10 +16,12 @@ from .core.clock import Clock, utc_now
 from .core.config import Settings
 from .core.logging import configure_logging
 from .persistence.database import Database
-from .providers.factory import build_providers, close_providers
+from .providers.factory import build_mock_providers, build_providers, close_providers
 from .providers.workspace_auth import auth_client
 from .services.container import Services, build_services
 from .services.context import Context, Providers
+from .services.events import EventBus
+from .services.stores import Stores
 
 logger = logging.getLogger("teva_delivery.app")
 
@@ -29,31 +31,52 @@ def create_app(
     *,
     providers: Providers | None = None,
     database: Database | None = None,
+    mock_providers: Providers | None = None,
+    mock_database: Database | None = None,
     clock: Clock = utc_now,
     auth_transport: httpx.AsyncBaseTransport | None = None,
     start_worker: bool | None = None,
 ) -> FastAPI:
-    """Wire settings, the database, providers and services into the app.
+    """Wire settings, the databases, providers and services into the app.
 
-    Tests pass their own providers, a database, a manual clock and a mock transport for the
+    With ``TEVA_KONIMBO_MOCK_URL`` set (live mode), the mock Konimbo store runs next to
+    Konimbo with a database, providers, services and worker of its own (``services/stores.py``).
+    Tests pass their own providers, databases, a manual clock and a mock transport for the
     workspace auth service, and usually run the worker by hand instead of in its thread.
     """
     config = settings or Settings()
     configure_logging(config.log_level, config.log_format)
+    bus = EventBus()
     db = database or Database(config.database_url)
     context = Context(settings=config, db=db, providers=Providers(), clock=clock)
+    context.events = bus.for_store(context.store_kind)
     own_providers = providers is None
     context.providers = providers or build_providers(config, clock, context.config)
-    services = build_services(context)
+    mock: Services | None = None
+    if config.konimbo_mock_configured:
+        mock_context = Context(
+            settings=config,
+            db=mock_database or Database(config.database_url_for("mock")),
+            providers=mock_providers or build_mock_providers(config, context.providers),
+            clock=clock,
+            events=bus.for_store("mock"),
+            store="mock",
+        )
+        mock = build_services(mock_context)
+    stores = Stores(build_services(context), mock, bus)
     run_worker = config.worker_enabled if start_worker is None else start_worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        db.migrate()
+        for stack in stores.all():
+            stack.context.db.migrate()
         try:
-            refuse_another_store(services, config)
+            for stack in stores.all():
+                refuse_another_store(stack)
+            stores.load()
             if run_worker:
-                services.worker.start()
+                for stack in stores.all():
+                    stack.worker.start()
             if config.auth_url is None:
                 yield
                 return
@@ -63,11 +86,17 @@ def create_app(
                 app.state.auth_client = client
                 yield
         finally:
-            services.worker.stop()
+            for stack in stores.all():
+                stack.worker.stop()
             if own_providers:
                 close_providers(context.providers)
+            if mock is not None and mock_providers is None:
+                # Only the mock's store client is its own; speech and AI are the primary's.
+                close_providers(Providers(store=mock.context.providers.store))
             if database is None:
                 db.dispose()
+            if mock is not None and mock_database is None:
+                mock.context.db.dispose()
 
     app = FastAPI(
         title="Teva Delivery",
@@ -77,7 +106,7 @@ def create_app(
         redoc_url=None,
         openapi_url="/api/openapi.json",
     )
-    app.state.services = services
+    app.state.stores = stores
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)
@@ -86,11 +115,16 @@ def create_app(
 
 
 def services_of(app: FastAPI) -> Services:
-    services: Services = app.state.services
-    return services
+    """The services of the store the screens serve now."""
+    return stores_of(app).active()
 
 
-def refuse_another_store(services: Services, settings: Settings) -> None:
+def stores_of(app: FastAPI) -> Stores:
+    stores: Stores = app.state.stores
+    return stores
+
+
+def refuse_another_store(services: Services) -> None:
     """Do not start on a database whose orders came from another store.
 
     Order numbers of the demo store, the mock store and Konimbo can be the same: a pending
@@ -105,7 +139,7 @@ def refuse_another_store(services: Services, settings: Settings) -> None:
             "event": {
                 "code": "store_changed",
                 "recorded": recorded,
-                "configured": settings.store_kind,
+                "configured": services.context.store_kind,
             }
         },
     )

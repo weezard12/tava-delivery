@@ -1,6 +1,5 @@
 """The HTTP API and the live-update WebSocket, with the workspace auth service faked."""
 
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,23 +14,7 @@ from teva_delivery.domain.ports import PrintCredentials, PrintReceipt, Transcrip
 from teva_delivery.providers.demo import DemoPrinter
 from teva_delivery.services.container import Services
 
-from ..support import make_settings, settle
-
-ADMIN_TOKEN = "a" * 32
-USER_TOKEN = "u" * 32
-COOKIE = "__Host-teva_session"
-ORIGIN = "https://teva.example"
-
-
-def auth_service(request: httpx.Request) -> httpx.Response:
-    body = json.loads(request.content)
-    accounts = {ADMIN_TOKEN: ("manager", "admin"), USER_TOKEN: ("dana", "user")}
-    if body["token"] not in accounts:
-        return httpx.Response(401)
-    if body["method"] != "GET" and body["csrf_token"] != "csrf":
-        return httpx.Response(403)
-    account, role = accounts[body["token"]]
-    return httpx.Response(200, json={"id": account, "role": role})
+from ..support import ADMIN_TOKEN, USER_TOKEN, auth_service, headers, make_settings, settle
 
 
 class RecordingPrinter(DemoPrinter):
@@ -65,10 +48,6 @@ def client(tmp_path: Path, clock: ManualClock) -> Iterator[TestClient]:
         services_of(app).context.providers.printer = RecordingPrinter()
         services_of(app).sync.run()
         yield test_client
-
-
-def headers(token: str = USER_TOKEN) -> dict[str, str]:
-    return {"Cookie": f"{COOKIE}={token}", "Origin": ORIGIN, "X-CSRF-Token": "csrf"}
 
 
 def services(client: TestClient) -> Services:

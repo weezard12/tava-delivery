@@ -31,9 +31,7 @@ def build_providers(
     else:
         if settings.konimbo_configured:
             providers.store = KonimboClient(
-                settings.konimbo_token.get_secret_value(),
-                budget=settings.konimbo_request_budget,
-                base_url=settings.konimbo_base_url,
+                settings.konimbo_token.get_secret_value(), budget=settings.konimbo_request_budget
             )
         if settings.cargo_token.get_secret_value():
             providers.carrier = CargoClient(
@@ -52,6 +50,23 @@ def build_providers(
             settings.anthropic_api_key.get_secret_value(), model=settings.ai_model
         )
     return providers
+
+
+def build_mock_providers(settings: Settings, shared: Providers) -> Providers:
+    """The mock Konimbo store, with the speech and AI of the real one but no Cargo or printer.
+
+    The mock's shipment numbers are invented: a Cargo label fetched for one would belong to a
+    real customer's shipment, so the mock store never reaches Cargo or the label printer.
+    """
+    return Providers(
+        store=KonimboClient(
+            settings.konimbo_mock_token.get_secret_value(),
+            budget=settings.konimbo_request_budget,
+            base_url=settings.konimbo_mock_base_url,
+        ),
+        transcriber=shared.transcriber,
+        interpreter=shared.interpreter,
+    )
 
 
 def close_providers(providers: Providers) -> None:

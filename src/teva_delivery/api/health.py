@@ -5,17 +5,18 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..domain.errors import ServiceError
-from .dependencies import ServicesDep
+from .dependencies import StoresDep
 
 router = APIRouter(include_in_schema=False)
 
 
 @router.get("/healthz")
-def health(services: ServicesDep) -> dict[str, str]:
-    """Ready to serve: the database answers."""
+def health(stores: StoresDep) -> dict[str, str]:
+    """Ready to serve: every store's database answers."""
     try:
-        with services.context.db.session() as session:
-            session.execute(text("SELECT 1"))
+        for services in stores.all():
+            with services.context.db.session() as session:
+                session.execute(text("SELECT 1"))
     except SQLAlchemyError:
         raise ServiceError("service_unavailable") from None
     return {"status": "ok"}

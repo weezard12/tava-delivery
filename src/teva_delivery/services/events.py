@@ -1,7 +1,9 @@
 """Tells open packing screens that something changed, so they refetch at once.
 
 Events carry IDs and versions only. Each WebSocket connection subscribes with its own queue;
-services publish from worker threads after their transaction commits.
+services publish from worker threads after their transaction commits. When the service runs the
+mock Konimbo store next to Konimbo, each store publishes through its own view of one bus, which
+marks its events with the store, so a screen hears only the store it serves.
 """
 
 import asyncio
@@ -19,6 +21,15 @@ class EventBus:
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = (
             set()
         )
+        self._store: str | None = None
+
+    def for_store(self, store: str) -> EventBus:
+        """The same bus, marking every event published through it with ``store``."""
+        view = EventBus()
+        view._lock = self._lock
+        view._subscribers = self._subscribers
+        view._store = store
+        return view
 
     @contextmanager
     def subscribe(self) -> Iterator[asyncio.Queue[dict[str, Any]]]:
@@ -33,6 +44,8 @@ class EventBus:
                 self._subscribers.discard(entry)
 
     def publish(self, event: dict[str, Any]) -> None:
+        if self._store is not None:
+            event = {**event, "store": self._store}
         with self._lock:
             subscribers = list(self._subscribers)
         for loop, queue in subscribers:

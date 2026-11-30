@@ -1,6 +1,6 @@
 """Request bodies. Responses are the service views (``services/views.py``)."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -72,3 +72,9 @@ class SettingsBody(Body):
     """Only the fields that change. Unknown fields are refused."""
 
     changes: dict[str, Any] = Field(min_length=1, max_length=30)
+
+
+class StoreBody(Body):
+    """The store every screen serves: Konimbo itself or the mock Konimbo store."""
+
+    store: Literal["konimbo", "mock"]

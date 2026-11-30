@@ -29,9 +29,16 @@ def test_the_mock_store_script_matches_the_deploy() -> None:
     compose = (ROOT / "deploy" / "compose.konimbo-mock.yml").read_text(encoding="utf-8")
     url = re.search(r"^MOCK_URL=(\S+)$", script, re.MULTILINE)
     assert url is not None
-    pattern = re.search(r"grep -Eq '\^TEVA_KONIMBO_URL=([^']+)' deploy/runtime.env", workflow)
+    pattern = re.search(r"grep -Eq '\^TEVA_KONIMBO_MOCK_URL=([^']+)' deploy/runtime.env", workflow)
     assert pattern is not None
     assert re.match(pattern.group(1), url.group(1))
+    assert '"TEVA_KONIMBO_MOCK_URL=$MOCK_URL"' in script
+    # The token reaches the mock store from the line the script writes, cut after its name.
+    token = re.search(
+        r'index\(\$0, "(TEVA_KONIMBO_MOCK_TOKEN=)"\) == 1 \{ print substr\(\$0, (\d+)\)', workflow
+    )
+    assert token is not None
+    assert int(token.group(2)) == len(token.group(1)) + 1
     assert "konimbo-mock:" in compose
     assert "MOCK=teva-delivery-production-konimbo-mock-1" in script
     if shutil.which("bash") is None:

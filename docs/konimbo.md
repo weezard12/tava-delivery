@@ -80,10 +80,23 @@ or note job is recorded as *test mode* and finished without a request, and the s
 ## The mock store
 
 `teva_delivery.mock_konimbo` is a small HTTP service that answers the four calls above, and
-nothing else, with invented orders kept in a JSON file. Pointing the service at it with
-`TEVA_KONIMBO_URL` runs live mode end to end through the real Konimbo client: the import with
-its paging and rate headers, the status writes, their read-back, and the shipment number. No
-real order is read or written.
+nothing else, with invented orders kept in a JSON file. In live mode the service runs it next
+to Konimbo (`TEVA_KONIMBO_MOCK_URL`), end to end through the real Konimbo client: the import
+with its paging and rate headers, the status writes, their read-back, and the shipment number.
+No real order is read or written.
+
+**Next to Konimbo, never mixed.** The mock store has its own database
+(`TEVA_KONIMBO_MOCK_DATABASE`, default `delivery_mock`), its own Konimbo client, services and
+worker (`services/stores.py`), and its writes are always on. It never reaches Cargo or the
+label printer: its shipment numbers are invented, and a label fetched for one would be a real
+customer's. The screens serve one store at a time. An admin switches them on the settings
+screen (`PUT /api/v1/store` with `{"store": "konimbo"}` or `{"store": "mock"}`); the choice is
+kept in Konimbo's database, the switch is audited, and every open screen refetches at once.
+With no choice recorded, the screens serve Konimbo when `TEVA_KONIMBO_TOKEN` is set, otherwise
+the mock store. Both workers keep running, so a job of the other store still finishes against
+its own store. `GET /api/v1/info` answers `store` (the one served now), `konimbo` and
+`konimbo_mock` (each store's readiness) and `store_switch`; every warehouse screen shows which
+store it serves.
 
 - **Orders.** It starts with the demo orders (20001 and up) and adds invented ones from 30001
   (`add`): customers with `example.com` addresses and `05x-00001xx` phones, the demo products,
@@ -97,8 +110,8 @@ real order is read or written.
   The wording of that line is our guess (`docs/open-questions.md`).
 - **Limits.** The token must match (`KONIMBO_MOCK_TOKEN`), and 100 requests per ten minutes
   are allowed, with Konimbo's rate headers. A `PUT` takes only `{"order": {"statuses": […]}}`.
-  Items have no pictures. Labels still need the real Cargo, so without `TEVA_CARGO_TOKEN` the
-  label step is skipped and the order goes straight to awaiting pickup.
+  Items have no pictures. The mock store never reaches Cargo, so the label step is skipped and
+  the order goes straight to awaiting pickup.
 
 ```bash
 KONIMBO_MOCK_TOKEN=any-value python -m teva_delivery.mock_konimbo serve --port 8100
@@ -116,5 +129,6 @@ deployment runs it.
 **One store per database.** Order numbers of the demo store, the mock store and Konimbo can be
 the same, and a status waiting for a test order would reach the real order with that number.
 So the first import records which store the database belongs to (`demo`, `mock` or
-`konimbo`), and the service refuses to import from or start against another one. Give the mock
-store a database of its own (for example `TEVA_POSTGRES_DATABASE=delivery_mock`).
+`konimbo`), and the service refuses to import from or start against another one. The mock
+store's database must differ from Konimbo's (`TEVA_KONIMBO_MOCK_DATABASE` and
+`TEVA_POSTGRES_DATABASE`); with SQLite it is `delivery-mock.sqlite3`.

@@ -11,19 +11,26 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from ...domain.errors import ServiceError
-from ..dependencies import authenticate, get_services
+from ...services.stores import Stores
+from ..dependencies import authenticate, get_stores
 
 router = APIRouter()
 
 PING_SECONDS = 25
 
 
-async def _forward(websocket: WebSocket, queue: asyncio.Queue[dict[str, Any]]) -> None:
+async def _forward(
+    websocket: WebSocket, queue: asyncio.Queue[dict[str, Any]], stores: Stores
+) -> None:
     while True:
         try:
             event = await asyncio.wait_for(queue.get(), PING_SECONDS)
         except TimeoutError:
             event = {"type": "ping"}
+        store = event.get("store")
+        if store is not None and store != stores.active().context.store_kind:
+            # The other store's orders: the screen does not show them.
+            continue
         await websocket.send_json(event)
 
 
@@ -42,10 +49,10 @@ async def events(websocket: WebSocket) -> None:
         await websocket.close(code={401: 4401, 403: 4403}.get(error.status, 1013))
         return
     await websocket.accept()
-    bus = get_services(websocket).context.events
-    with bus.subscribe() as queue:
+    stores = get_stores(websocket)
+    with stores.events.subscribe() as queue:
         tasks = {
-            asyncio.create_task(_forward(websocket, queue)),
+            asyncio.create_task(_forward(websocket, queue, stores)),
             asyncio.create_task(_listen(websocket)),
         }
         await websocket.send_json({"type": "hello"})
