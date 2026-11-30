@@ -149,6 +149,76 @@ def _when(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
 
 
+def cargo_comment(number: int) -> str:
+    """The history comment Konimbo's Cargo integration is expected to write (a guess, see
+    docs/open-questions.md), with a number the default shipment pattern finds."""
+    return f"ההזמנה נשלחה ל-Cargo. מספר משלוח: {number}"
+
+
+def store_order(
+    number: int,
+    created: datetime,
+    status: str,
+    payment: str,
+    customer: tuple[str, str, str, str],
+    note: str,
+    shipping: str,
+    items: tuple[tuple[str, int], ...],
+) -> dict[str, Any]:
+    """One order in Konimbo's JSON shape. ``customer`` is (name, phone, e-mail, address)."""
+    name, phone, email, address = customer
+    return {
+        "id": number,
+        "created_at": _when(created),
+        "status_option_title": status,
+        "payment_status": payment,
+        "name": name,
+        "phone": phone,
+        "email": email,
+        "address": address,
+        "note": note,
+        "total_price": str(sum(quantity * 59 for _, quantity in items)),
+        "shipping": {"id": 1 if shipping != SELF_PICKUP else 2, "title": shipping},
+        "items": [
+            {
+                "id": int(item),
+                "title": PRODUCTS[item][0],
+                "code": PRODUCTS[item][1],
+                "quantity": quantity,
+                "price": "59",
+            }
+            for item, quantity in items
+        ],
+        "upgrades": [],
+        "statuses": [
+            {
+                "status_option_title": status,
+                "username": "אתר",
+                "comment": "",
+                "created_at": _when(created),
+            }
+        ],
+    }
+
+
+def demo_orders(now: datetime) -> dict[str, dict[str, Any]]:
+    """The invented orders, numbered from 20001, created relative to ``now``."""
+    orders: dict[str, dict[str, Any]] = {}
+    for number, row in enumerate(ORDERS, start=20_001):
+        hours, status, payment, name, phone, email, address, note, shipping, items = row
+        orders[str(number)] = store_order(
+            number,
+            now - timedelta(hours=hours),
+            status,
+            payment,
+            (name, phone, email, address),
+            note,
+            shipping,
+            items,
+        )
+    return orders
+
+
 class DemoStore:
     """Konimbo, in memory. ``config`` gives the statuses in force, as the real store has them."""
 
@@ -159,43 +229,7 @@ class DemoStore:
         self._shipments = itertools.count(51_000_001)
         # Whether the store plays Konimbo's Cargo integration (tests turn it off).
         self.cargo_integration = True
-        self._orders: dict[str, dict[str, Any]] = {}
-        now = clock()
-        for number, row in enumerate(ORDERS, start=20_001):
-            hours, status, payment, name, phone, email, address, note, shipping, items = row
-            created = now - timedelta(hours=hours)
-            self._orders[str(number)] = {
-                "id": number,
-                "created_at": _when(created),
-                "status_option_title": status,
-                "payment_status": payment,
-                "name": name,
-                "phone": phone,
-                "email": email,
-                "address": address,
-                "note": note,
-                "total_price": str(sum(quantity * 59 for _, quantity in items)),
-                "shipping": {"id": 1 if shipping != SELF_PICKUP else 2, "title": shipping},
-                "items": [
-                    {
-                        "id": int(item),
-                        "title": PRODUCTS[item][0],
-                        "code": PRODUCTS[item][1],
-                        "quantity": quantity,
-                        "price": "59",
-                    }
-                    for item, quantity in items
-                ],
-                "upgrades": [],
-                "statuses": [
-                    {
-                        "status_option_title": status,
-                        "username": "אתר",
-                        "comment": "",
-                        "created_at": _when(created),
-                    }
-                ],
-            }
+        self._orders = demo_orders(clock())
 
     @property
     def requests_left(self) -> int:
@@ -251,7 +285,7 @@ class DemoStore:
                     {
                         "status_option_title": title,
                         "username": "Cargo",
-                        "comment": f"ההזמנה נשלחה ל-Cargo. מספר משלוח: {next(self._shipments)}",
+                        "comment": cargo_comment(next(self._shipments)),
                         "created_at": _when(now),
                     }
                 )

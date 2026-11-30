@@ -21,6 +21,8 @@ from ..domain.enums import Category, ShippingProfile
 _SERVICE_KEY = re.compile(r"[!-~]{32,512}")
 MIN_SYNC_INTERVAL = 30
 
+KONIMBO_URL = "https://api.konimbo.co.il/v1"
+
 
 class ShippingRule(BaseModel):
     """Maps an order to a shipping profile. The first matching rule wins.
@@ -78,6 +80,9 @@ class Settings(BaseSettings):
 
     # Konimbo, the store. Konimbo stays the source of every commercial fact.
     konimbo_token: SecretStr = SecretStr("")
+    # Konimbo's API by default. For tests, the mock store (teva_delivery.mock_konimbo), for
+    # example http://teva-konimbo-mock:8000/v1; the screen then says the store is a mock.
+    konimbo_url: AnyHttpUrl | None = None
     konimbo_writes: bool = False
     konimbo_status_awaiting_inventory: str = "ממתין למלאי"
     konimbo_status_consolidation: str = "איחוד הזמנות"
@@ -162,6 +167,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "auth_url",
+        "konimbo_url",
         "printer_url",
         "stt_url",
         "cargo_customer_code_express",
@@ -257,6 +263,22 @@ class Settings(BaseSettings):
     @property
     def konimbo_configured(self) -> bool:
         return bool(self.konimbo_token.get_secret_value())
+
+    @property
+    def konimbo_base_url(self) -> str:
+        return str(self.konimbo_url).rstrip("/") if self.konimbo_url else KONIMBO_URL
+
+    @property
+    def konimbo_mock(self) -> bool:
+        """The store is not Konimbo's own API (the mock store, for tests)."""
+        return self.konimbo_base_url != KONIMBO_URL
+
+    @property
+    def store_kind(self) -> Literal["demo", "mock", "konimbo"]:
+        """Where the orders come from. A database keeps the orders of one store only."""
+        if self.mode == "demo":
+            return "demo"
+        return "mock" if self.konimbo_mock else "konimbo"
 
     @property
     def cargo_configured(self) -> bool:

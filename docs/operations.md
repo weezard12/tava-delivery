@@ -20,7 +20,7 @@ never logged and never shown on the screen.
 | Service | `MODE`, `DATA_DIR`, `TIMEZONE` (Asia/Jerusalem), `LOG_FORMAT` (`json` in deployments), `LOG_LEVEL` |
 | Database | `POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`, `_SSLMODE` |
 | Sign-in | `AUTH_URL` (the workspace auth service), `AUTH_SERVICE_KEY` (= `TEVA_AUTH_DELIVERY_KEY` there), `AUTH_COOKIE_NAME` |
-| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_WRITES`, `KONIMBO_STATUS_*`, `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS`, `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES` |
+| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_URL` (only for the mock store), `KONIMBO_WRITES`, `KONIMBO_STATUS_*`, `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS`, `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES` |
 | Cargo | `CARGO_TOKEN`, `CARGO_WRITES`, `CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `CARGO_FROM_*`, `SHIPMENT_SOURCE`, `SHIPMENT_NUMBER_PATTERN`, `SHIPPING_RULES` (JSON), `CARGO_STATUS_SYNC_MINUTES` |
 | Labels | `PRINTER_URL`, `PRINTER_TOKEN` (standalone teva-printer only), `LABEL_PRINTER_ID`, `PRINT_DIRECT`, `AUTO_PRINT`, `REQUIRE_LABEL_PRINT` |
 | Voice | `STT_URL`, `STT_TOKEN`, `STT_MIN_CONFIDENCE`, `VOICE_DUPLICATE_SECONDS`, `VOICE_TRANSCRIPT_DAYS`, `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `AI_MODEL` |
@@ -58,6 +58,11 @@ writes the `RUNTIME_ENV` secret to `deploy/runtime.env` and runs Compose:
   `teva-delivery-stt:9000`. The first start downloads the model (about 1.6 GB) into the
   `stt-models` volume; until then voice falls back to the browser. Only
   `TEVA_STT_TOKEN` is passed to it, as `STT_TOKEN`.
+- `deploy/compose.konimbo-mock.yml`, added when `TEVA_KONIMBO_URL` is
+  `http://teva-konimbo-mock:8000/v1`: the mock Konimbo store, on a network only the service
+  shares. Only `TEVA_KONIMBO_TOKEN` is passed to it, as `KONIMBO_MOCK_TOKEN`.
+
+Compose runs with `--remove-orphans`, so a service whose file is no longer loaded stops.
 
 GitHub environment secrets: `RUNTIME_ENV`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`,
 `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, and optionally `DEPLOY_USER` and
@@ -94,6 +99,32 @@ Each step can be checked on the screen before the next one.
    the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
 8. **Voice.** Set `TEVA_STT_URL=http://teva-delivery-stt:9000` and a `TEVA_STT_TOKEN`;
    optionally `TEVA_AI_PROVIDER=anthropic` with `TEVA_ANTHROPIC_API_KEY`.
+
+## Testing with the mock Konimbo store
+
+Live mode can run against the mock store (`docs/konimbo.md`) to try the whole flow, writes
+included, before or without the real store:
+
+1. **A database of its own.** On the PostgreSQL server create `delivery_mock`, owned by the
+   `delivery` user: `CREATE DATABASE delivery_mock OWNER delivery;`. The service refuses a
+   database that already holds another store's orders.
+2. **RUNTIME_ENV.** Next to the sign-in lines:
+
+   ```
+   TEVA_POSTGRES_DATABASE=delivery_mock
+   TEVA_KONIMBO_URL=http://teva-konimbo-mock:8000/v1
+   TEVA_KONIMBO_TOKEN=any-long-random-value
+   TEVA_KONIMBO_WRITES=true
+   ```
+
+   Deploy. `GET /api/v1/info` answers `"konimbo_mock": true`, and the queue fills with the
+   test orders within a minute.
+3. **New orders.** On the Docker server, in the `teva-delivery-production-konimbo-mock-1`
+   container: `python -m teva_delivery.mock_konimbo add 5` (or `list`, `show ID`, `reset`).
+   The next import picks them up (`POST /api/v1/sync/run` runs one at once).
+4. **Back to Konimbo.** Remove `TEVA_KONIMBO_URL`, put the real token and
+   `TEVA_POSTGRES_DATABASE=delivery` back, and deploy. The mock store stops; its orders stay
+   in `delivery_mock` and its volume.
 
 ## Day to day
 

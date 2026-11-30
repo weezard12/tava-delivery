@@ -1,0 +1,30 @@
+# The mock Konimbo store (teva_delivery.mock_konimbo): invented orders behind Konimbo's API, for
+# testing the warehouse without the real store. The deploy workflow loads this file when
+# runtime.env sets TEVA_KONIMBO_URL=http://teva-konimbo-mock:8000/v1, and passes the value of
+# TEVA_KONIMBO_TOKEN on as KONIMBO_MOCK_TOKEN. Only the warehouse service can reach it.
+services:
+  konimbo-mock:
+    build: ..
+    restart: unless-stopped
+    command: ["python", "-m", "teva_delivery.mock_konimbo", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      KONIMBO_MOCK_TOKEN: ${KONIMBO_MOCK_TOKEN:?Set KONIMBO_MOCK_TOKEN to the value of TEVA_KONIMBO_TOKEN}
+    volumes:
+      - konimbo-mock-data:/data
+    networks:
+      konimbo-mock:
+        aliases:
+          - teva-konimbo-mock
+
+  delivery:
+    depends_on:
+      konimbo-mock:
+        condition: service_healthy
+    networks:
+      konimbo-mock: {}
+
+volumes:
+  konimbo-mock-data:
+
+networks:
+  konimbo-mock: {}

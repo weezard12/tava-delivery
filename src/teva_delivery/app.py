@@ -1,5 +1,6 @@
 """Builds the FastAPI application. Uvicorn starts it with ``teva_delivery.app:create_app``."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -19,6 +20,8 @@ from .providers.factory import build_providers, close_providers
 from .providers.workspace_auth import auth_client
 from .services.container import Services, build_services
 from .services.context import Context, Providers
+
+logger = logging.getLogger("teva_delivery.app")
 
 
 def create_app(
@@ -47,9 +50,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db.migrate()
-        if run_worker:
-            services.worker.start()
         try:
+            refuse_another_store(services, config)
+            if run_worker:
+                services.worker.start()
             if config.auth_url is None:
                 yield
                 return
@@ -84,3 +88,25 @@ def create_app(
 def services_of(app: FastAPI) -> Services:
     services: Services = app.state.services
     return services
+
+
+def refuse_another_store(services: Services, settings: Settings) -> None:
+    """Do not start on a database whose orders came from another store.
+
+    Order numbers of the demo store, the mock store and Konimbo can be the same: a pending
+    status write for a test order would reach the real order with that number.
+    """
+    recorded = services.sync.store_conflict()
+    if recorded is None:
+        return
+    logger.error(
+        "The database holds orders of another store; give each store a database of its own",
+        extra={
+            "event": {
+                "code": "store_changed",
+                "recorded": recorded,
+                "configured": settings.store_kind,
+            }
+        },
+    )
+    raise RuntimeError("The database holds orders of another store.")

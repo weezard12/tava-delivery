@@ -76,3 +76,45 @@ requests are left. The import status on the screen shows the requests left.
 
 Until `TEVA_KONIMBO_WRITES=true`, live mode reads Konimbo but writes nothing: each status
 or note job is recorded as *test mode* and finished without a request, and the screen says so.
+
+## The mock store
+
+`teva_delivery.mock_konimbo` is a small HTTP service that answers the four calls above, and
+nothing else, with invented orders kept in a JSON file. Pointing the service at it with
+`TEVA_KONIMBO_URL` runs live mode end to end through the real Konimbo client: the import with
+its paging and rate headers, the status writes, their read-back, and the shipment number. No
+real order is read or written.
+
+- **Orders.** It starts with the demo orders (20001 and up) and adds invented ones from 30001
+  (`add`): customers with `example.com` addresses and `05x-00001xx` phones, the demo products,
+  packing and delivery notes, and a mix of the categories.
+- **Statuses.** A status whose title is one of the store's options (`KONIMBO_MOCK_STATUSES`,
+  by default the names the service starts with) changes the order's status; any other title,
+  such as the warehouse note, only adds a history line, as in Konimbo.
+- **Cargo.** Like the demo store, it plays Konimbo's Cargo integration: the first status in
+  `KONIMBO_MOCK_CARGO_STATUSES` (by default `נשלח ל-Cargo` and `ממתין לאיסוף`) on an order
+  that ships adds a history line by the user `Cargo` with a shipment number from 51000001.
+  The wording of that line is our guess (`docs/open-questions.md`).
+- **Limits.** The token must match (`KONIMBO_MOCK_TOKEN`), and 100 requests per ten minutes
+  are allowed, with Konimbo's rate headers. A `PUT` takes only `{"order": {"statuses": […]}}`.
+  Items have no pictures. Labels still need the real Cargo, so without `TEVA_CARGO_TOKEN` the
+  label step is skipped and the order goes straight to awaiting pickup.
+
+```bash
+KONIMBO_MOCK_TOKEN=any-value python -m teva_delivery.mock_konimbo serve --port 8100
+python -m teva_delivery.mock_konimbo add 3                 # three new orders, as from the site
+python -m teva_delivery.mock_konimbo add --status "מיוחדים דחופים"
+python -m teva_delivery.mock_konimbo list                  # every order and its status
+python -m teva_delivery.mock_konimbo show 20001            # what the warehouse wrote on it
+python -m teva_delivery.mock_konimbo reset --extra 10      # start over
+```
+
+The orders live in `KONIMBO_MOCK_DATA` (by default `$TEVA_DATA_DIR/konimbo-mock.json`); the
+commands and the server change it under a lock, side by side. `docs/operations.md` shows how a
+deployment runs it.
+
+**One store per database.** Order numbers of the demo store, the mock store and Konimbo can be
+the same, and a status waiting for a test order would reach the real order with that number.
+So the first import records which store the database belongs to (`demo`, `mock` or
+`konimbo`), and the service refuses to import from or start against another one. Give the mock
+store a database of its own (for example `TEVA_POSTGRES_DATABASE=delivery_mock`).

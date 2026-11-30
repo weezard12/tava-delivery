@@ -33,6 +33,7 @@ def build_providers(
             providers.store = KonimboClient(
                 settings.konimbo_token.get_secret_value(),
                 budget=settings.konimbo_request_budget,
+                base_url=settings.konimbo_base_url,
             )
         if settings.cargo_token.get_secret_value():
             providers.carrier = CargoClient(
