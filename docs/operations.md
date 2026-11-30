@@ -103,11 +103,22 @@ Each step can be checked on the screen before the next one.
 ## Testing with the mock Konimbo store
 
 Live mode can run against the mock store (`docs/konimbo.md`) to try the whole flow, writes
-included, before or without the real store:
+included, before or without the real store.
+
+**The quick way.** On the Docker server, `bash deploy/setup-mock-konimbo.sh` (or download it
+from the repository) does all of the steps below: it creates `delivery_mock` through the
+PostgreSQL container, builds the new `RUNTIME_ENV` from the running service's settings (and
+keeps the current ones in `~/tava-delivery-mock/runtime.env.konimbo` for the way back), stores
+it and starts the deploy when the GitHub CLI is signed in, or prints what to paste, and waits
+for the first import. `--check` only does the waiting. Running it twice is safe.
+
+By hand:
 
 1. **A database of its own.** On the PostgreSQL server create `delivery_mock`, owned by the
-   `delivery` user: `CREATE DATABASE delivery_mock OWNER delivery;`. The service refuses a
-   database that already holds another store's orders.
+   `delivery` user. The container lets its `postgres` OS user in without a password (as root,
+   peer authentication fails): `docker exec -u postgres teva-postgres-postgres-1 psql -c
+   'CREATE DATABASE delivery_mock OWNER delivery'`. The service refuses a database that
+   already holds another store's orders.
 2. **RUNTIME_ENV.** Next to the sign-in lines:
 
    ```

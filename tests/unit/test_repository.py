@@ -1,6 +1,11 @@
 """Repository rules that are easy to break by accident."""
 
+import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,3 +20,20 @@ def test_every_document_the_readme_links_exists() -> None:
         if "](docs/" in line:
             target = line.split("](", 1)[1].split(")", 1)[0]
             assert (ROOT / target).is_file(), target
+
+
+def test_the_mock_store_script_matches_the_deploy() -> None:
+    """deploy/setup-mock-konimbo.sh writes the URL the deploy job looks for, and parses."""
+    script = (ROOT / "deploy" / "setup-mock-konimbo.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
+    compose = (ROOT / "deploy" / "compose.konimbo-mock.yml").read_text(encoding="utf-8")
+    url = re.search(r"^MOCK_URL=(\S+)$", script, re.MULTILINE)
+    assert url is not None
+    pattern = re.search(r"grep -Eq '\^TEVA_KONIMBO_URL=([^']+)' deploy/runtime.env", workflow)
+    assert pattern is not None
+    assert re.match(pattern.group(1), url.group(1))
+    assert "konimbo-mock:" in compose
+    assert "MOCK=teva-delivery-production-konimbo-mock-1" in script
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not installed")
+    subprocess.run(["bash", "-n", str(ROOT / "deploy" / "setup-mock-konimbo.sh")], check=True)
