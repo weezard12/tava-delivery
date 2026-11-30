@@ -3,7 +3,7 @@
 #
 # Run it on the Docker server as a user that can run docker:
 #
-#     bash setup-mock-konimbo.sh           # set everything up and deploy (docs/operations.md)
+#     bash setup-mock-konimbo.sh           # set everything up and deploy
 #     bash setup-mock-konimbo.sh --check   # only check that the mock store runs
 #
 # What it does:
@@ -16,7 +16,8 @@
 #      production environment and starts the deploy. Without it: tells you what to paste.
 #   4. Waits for the mock store and the first import, and lists the mock orders.
 #
-# Running it again is safe: it skips what is already done.
+# Running it again is safe: it skips what is already done. docs/operations.md ("Testing with
+# the mock Konimbo store") describes the same steps by hand, and the way back to Konimbo.
 set -euo pipefail
 
 REPO=weezard12/tava-delivery
