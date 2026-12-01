@@ -87,7 +87,8 @@ orders, jobs and warehouse settings never meet.
 
 - **Mock store.** Runs when `TEVA_KONIMBO_MOCK_URL` is set (below).
 - **Safe mode.** Runs when `TEVA_KONIMBO_TOKEN` is set. Its client is read only twice over: its
-  transport refuses every method but `GET` and `HEAD` before a request leaves the process
+  transport lets out only the three reads (a `GET` with no body to `/orders`, `/orders/{id}`
+  or `/items/{id}`) and refuses anything else before it leaves the process
   (`konimbo_read_only`), and its status write refuses at once. Each status or note job is
   recorded as *test mode* and finished without a request. A status change is then shown on the
   order in safe mode's database, and kept across imports until Konimbo itself gives the order a
@@ -114,9 +115,13 @@ recorded: its mode is gone, it was made before safe mode existed (when "konimbo"
 without writes), or it was made while safe mode did not run and now it does. A mode whose
 database is missing or
 unreachable is left out and shown as unavailable (`database_unavailable`); the others start.
-Every worker keeps running, so a job of another mode still finishes against its own store, but
-only the mode on the screens imports: safe and normal mode share one API key, whose request
-budget must not be spent twice. Each mode keeps its own warehouse settings, so the status
+Only the mode on the screens imports: safe and normal mode share one API key, whose request
+budget must not be spent twice. The mock store's and safe mode's workers keep running their
+jobs (neither reaches the real store), but normal mode's jobs wait while another mode is on
+the screens: a write a person confirmed just before an admin switched, or one the worker
+records by itself (an abandoned order's "awaiting inventory"), goes out only once an admin
+chooses normal mode again. So while safe mode or the mock store is on the screens, nothing at
+all reaches the real Konimbo or Cargo but safe mode's reads. Each mode keeps its own warehouse settings, so the status
 names chosen in safe mode are chosen again in normal mode. `GET /api/v1/info` answers `store`
 (the mode served now), `stores` (each mode, whether it can be chosen and the settings it
 lacks), each mode's readiness (`konimbo`, `konimbo_safe`, `konimbo_mock`) and

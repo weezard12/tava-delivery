@@ -7,6 +7,7 @@
 #     bash setup-konimbo-modes.sh            # add the API key (asked, not shown)
 #     bash setup-konimbo-modes.sh --new-key  # replace the API key the service has
 #     bash setup-konimbo-modes.sh --check    # only check that safe mode imports
+#     bash setup-konimbo-modes.sh --audit    # show that nothing was written to Konimbo
 #
 # What it does:
 #   1. Reads the service's current settings from its running container.
@@ -35,11 +36,13 @@ fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 new_key=false
 check_only=false
+audit_only=false
 for arg in "$@"; do
   case $arg in
     --new-key) new_key=true ;;
     --check) check_only=true ;;
-    *) fail "Unknown option $arg. Options: --new-key, --check." ;;
+    --audit) audit_only=true ;;
+    *) fail "Unknown option $arg. Options: --new-key, --check, --audit." ;;
   esac
 done
 
@@ -136,6 +139,114 @@ The screens start in safe mode.
 EOF
 }
 
+# Read only: what each mode's database says was sent to Konimbo and Cargo, and what the
+# service's log says it refused. Nothing is changed and Konimbo is not asked anything.
+WRITES="('konimbo.status', 'konimbo.note', 'cargo.create_shipment')"
+# One value from a query. When it cannot be read, nothing is printed, the first line of the
+# reason is kept in $audit_error, and the call fails.
+audit_error=""
+query() {
+  local out
+  if out=$(admin_psql "$1" -tAc "$2" 2>&1); then
+    printf '%s' "$out"
+  else
+    audit_error=$(printf '%s\n' "$out" | head -n 1)
+    return 1
+  fi
+}
+
+audit() {
+  local primary_db=$1 problems=0 unknown=0 value marked
+  find_admin
+
+  say "The service"
+  if [[ -n $(setting TEVA_KONIMBO_TOKEN) ]]; then
+    echo "It has a Konimbo API key (running since $(started_at))."
+  else
+    echo "It has no Konimbo API key: neither safe mode nor normal mode runs, so it cannot reach"
+    echo "Konimbo at all. A key added to RUNTIME_ENV reaches the service with the next deploy."
+  fi
+
+  say "Which mode the screens serve"
+  if value=$(query "$primary_db" "SELECT coalesce(value->>'store', '?') FROM runtime_settings
+    WHERE key = 'active_store'"); then
+    echo "Recorded choice: ${value:-none (the screens serve the safest mode)}"
+  else
+    echo "Could not read it: $audit_error"
+  fi
+  if value=$(query "$primary_db" "SELECT count(*) FROM audit_events
+    WHERE action = 'store.switched' AND details->>'store' = 'konimbo'"); then
+    echo "Times an admin chose normal mode: $value"
+  fi
+
+  say "Safe mode ($SAFE_DB): changes kept in its own database, never sent"
+  if ! value=$(query postgres "SELECT count(*) FROM pg_database WHERE datname = '$SAFE_DB'"); then
+    echo "Could not read it: $audit_error"
+    unknown=$((unknown + 1))
+  elif [[ $value != 1 ]]; then
+    echo "Its database does not exist yet: safe mode has not run."
+  elif ! value=$(query "$SAFE_DB" "SELECT count(*) FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'jobs'"); then
+    echo "Could not read it: $audit_error"
+    unknown=$((unknown + 1))
+  elif [[ $value != 1 ]]; then
+    echo "Its database is still empty: safe mode has not run yet."
+  elif value=$(query "$SAFE_DB" "SELECT count(*) FROM jobs WHERE kind IN $WRITES") &&
+    marked=$(query "$SAFE_DB" "SELECT count(*) FROM jobs WHERE kind IN $WRITES AND state = 'succeeded'
+      AND (NOT dry_run OR result->>'dry_run' IS NULL)"); then
+    echo "Changes recorded in safe mode: $value"
+    if [[ $marked == 0 ]]; then
+      echo "OK: every one was kept as a test and finished without a request to Konimbo."
+    else
+      echo "PROBLEM: $marked of them finished without the test-mode mark."
+      problems=$((problems + 1))
+    fi
+  else
+    echo "Could not read it: $audit_error"
+    unknown=$((unknown + 1))
+  fi
+
+  say "Normal mode ($primary_db): writes to the real Konimbo or Cargo"
+  if value=$(query "$primary_db" "SELECT count(*) FROM jobs WHERE kind IN $WRITES
+    AND NOT dry_run AND attempts > 0"); then
+    if [[ $value == 0 ]]; then
+      echo "OK: none was ever sent."
+    else
+      echo "Sent or tried: $value (normal mode, each confirmed by a person). By kind and outcome:"
+      query "$primary_db" "SELECT string_agg(kind || ' ' || state || ' ' || n, E'\n') FROM
+        (SELECT kind, state, count(*) AS n FROM jobs WHERE kind IN $WRITES AND NOT dry_run
+        AND attempts > 0 GROUP BY kind, state) AS sent" || true
+      echo
+    fi
+  else
+    echo "Could not read it: $audit_error"
+    unknown=$((unknown + 1))
+  fi
+  if value=$(query "$primary_db" "SELECT count(*) FROM jobs WHERE kind IN $WRITES
+    AND NOT dry_run AND state IN ('pending', 'running')"); then
+    echo "Waiting to be sent: $value (they go out only while normal mode is on the screens)."
+  fi
+
+  say "The service's log since it started"
+  value=$(docker logs --since "$(started_at)" "$SERVICE" 2>&1 | grep -c 'konimbo_read_only' || true)
+  if [[ $value == 0 ]]; then
+    echo "OK: safe mode never even tried a request other than a read."
+  else
+    echo "PROBLEM: $value requests were refused by safe mode's read-only client (none was sent)."
+    problems=$((problems + 1))
+  fi
+
+  echo
+  if ((problems > 0)); then
+    echo "Send this output to the thread: something tried to write and must be looked at."
+    exit 1
+  elif ((unknown > 0)); then
+    echo "Nothing above shows a write, but some of it could not be read (see above)."
+    exit 2
+  fi
+  echo "Nothing in safe mode reached the real store."
+}
+
 running "$POSTGRES" || fail "The PostgreSQL container $POSTGRES is not running."
 running "$SERVICE" || fail "The warehouse service container $SERVICE is not running. Deploy it once first."
 
@@ -147,6 +258,13 @@ setting() { printf '%s\n' "$current" | awk -v key="$1=" 'index($0, key) == 1 { p
 db=$(setting TEVA_KONIMBO_SAFE_DATABASE)
 SAFE_DB=${db:-$SAFE_DB}
 [[ $SAFE_DB =~ ^[a-z_][a-z0-9_]*$ ]] || fail "TEVA_KONIMBO_SAFE_DATABASE ($SAFE_DB) is not a plain database name."
+
+if $audit_only; then
+  primary_db=$(setting TEVA_POSTGRES_DATABASE)
+  [[ $primary_db =~ ^[a-z_][a-z0-9_]*$ ]] || fail "The service has no plain TEVA_POSTGRES_DATABASE."
+  audit "$primary_db"
+  exit 0
+fi
 
 if $check_only; then
   wait_for_safe_mode

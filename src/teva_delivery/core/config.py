@@ -10,6 +10,7 @@ import re
 from functools import cached_property
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, field_validator, model_validator
@@ -270,6 +271,12 @@ class Settings(BaseSettings):
             )
         if self.konimbo_mock_url is not None and not self.konimbo_mock_token.get_secret_value():
             raise ValueError("TEVA_KONIMBO_MOCK_URL requires TEVA_KONIMBO_MOCK_TOKEN.")
+        if (
+            self.konimbo_mock_url is not None
+            and self.konimbo_mock_url.host == urlsplit(KONIMBO_URL).hostname
+        ):
+            # The mock store always writes: it must never be the real store.
+            raise ValueError("TEVA_KONIMBO_MOCK_URL must be the mock store, not Konimbo.")
         if self.konimbo_mock_database == self.postgres_database:
             raise ValueError("TEVA_KONIMBO_MOCK_DATABASE must differ from TEVA_POSTGRES_DATABASE.")
         if self.konimbo_safe_database in (self.postgres_database, self.konimbo_mock_database):

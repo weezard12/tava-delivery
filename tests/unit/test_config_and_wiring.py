@@ -54,6 +54,12 @@ def settings(**values: Any) -> Settings:
         {**LIVE, "konimbo_safe_database": "delivery"},
         {**LIVE, "konimbo_safe_database": "delivery_mock"},
         {**LIVE, "konimbo_safe_database": "delivery; drop"},
+        # The mock store always writes: it is never pointed at the real Konimbo.
+        {
+            **LIVE,
+            "konimbo_mock_url": "https://api.konimbo.co.il/v1",
+            "konimbo_mock_token": "mock-token",
+        },
     ],
 )
 def test_invalid_settings_are_refused(values: dict[str, Any]) -> None:

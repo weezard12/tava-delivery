@@ -66,10 +66,12 @@ SQLite and PostgreSQL.
   passing.
 - **Live mode is safe by default.** `konimbo_writes` and `cargo_writes` are off until set; a job
   in test mode is recorded, not sent. Safe mode, the default, never writes: its Konimbo client
-  refuses all but reads, and it has no Cargo or printer. Normal mode writes only when an admin
-  chose it among the modes (alone, only with `konimbo_writes`), is never chosen by itself, a
-  choice made before safe mode existed never resumes it, and a request that adds a store write
-  calls `confirmation.require`, so it is rolled back until the person confirms. Tests never call a live service.
+  lets out only Konimbo's three documented reads, and it has no Cargo or printer. Normal mode
+  writes only when an admin chose it among the modes (alone, only with `konimbo_writes`), is
+  never chosen by itself, a choice made before safe mode existed never resumes it, its worker
+  claims no job while another mode is on the screens (`Context.jobs_on_hold`), and a request
+  that adds a store write calls `confirmation.require`, so it is rolled back until the person
+  confirms. Tests never call a live service.
 - **Never log or expose sensitive content.** Logs carry request IDs, job and order IDs, codes and
   counts. Never customer names, phones, addresses, e-mails, tokens, cookies, label links, voice
   audio or provider error bodies. Secrets are `SecretStr`. The AI sees product names,
