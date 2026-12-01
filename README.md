@@ -19,7 +19,8 @@ fact, Cargo is the courier, and labels print through `teva-printer`. The screen 
 - **Packing.** Big product rows with pictures and quantities, coloured by state (neutral,
   orange, green, red), packing notes that must be confirmed, delivery notes for the courier,
   progress, and navigation: next, previous, back to an unfinished order, undo, pause, skip with
-  a reason, report missing stock, complete. One order is packed by one employee at a time.
+  a reason, report missing stock, complete. "Next" waits until the order is packed and
+  completed, so nothing is left out of a box. One order is packed by one employee at a time.
 - **Voice.** "שמתי סרום שפע", "שמתי שתי משחות", "מה עוד חסר?", "חסר לנו סבון", "תבטל את
   המוצר האחרון", "תדפיס מדבקה", "עבור להזמנה הבאה". Speech is recognised by a local service;
   a deterministic Hebrew parser turns it into actions; an ambiguous product is asked about.

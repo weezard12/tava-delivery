@@ -96,6 +96,17 @@ def test_unclear_speech_and_chatter(opened: tuple[Services, FulfillmentView]) ->
     assert say(services, view, "עזרה").outcome == "help"
 
 
+def test_the_next_order_waits_for_every_product(opened: tuple[Services, FulfillmentView]) -> None:
+    services, view = opened
+    result = say(services, view, "עבור להזמנה הבאה")
+    assert result.outcome == "failed"
+    assert result.results[0].code == "order_not_finished"
+    assert result.speech.startswith("ההזמנה עוד לא נארזה עד הסוף. נשאר:")
+    assert "סרום שפע" in result.speech
+    current = services.work.current(DANA).fulfillment
+    assert current is not None and current.id == view.id
+
+
 def test_voice_can_complete_and_report_missing(opened: tuple[Services, FulfillmentView]) -> None:
     services, view = opened
     missing = say(services, view, "חסר לנו שמן ארגן")

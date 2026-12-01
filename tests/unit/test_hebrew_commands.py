@@ -108,6 +108,12 @@ def test_printing_and_reprinting() -> None:
     assert only("תדפיס שוב את המדבקה").print_mode is PrintMode.REPRINT
 
 
+@pytest.mark.parametrize("transcript", ["שלוף לי מדבקה", "תשלוף מדבקה", "שלפי לי את המדבקה"])
+def test_pulling_a_label_prints_it(transcript: str) -> None:
+    command = only(transcript)
+    assert (command.action, command.print_mode) == (Action.PRINT_SHIPPING_LABEL, PrintMode.MANUAL)
+
+
 def test_skip_keeps_the_reason() -> None:
     command = only("דלג על ההזמנה כי הלקוח ביטל")
     assert command.action is Action.SKIP_ORDER

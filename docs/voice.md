@@ -52,8 +52,8 @@ A sentence recognised below `stt_min_confidence` (default 0.45) is asked again, 
 | עטפתי באריזת מתנה (words of the note), עשיתי את ההערה (the only open one) | `confirm_order_note` |
 | חסר לנו סבון, אין במלאי שתי משחות | `report_missing_inventory` |
 | סיימתי, סיים הזמנה | `complete_order` |
-| תדפיס מדבקה, תדפיס שוב | `print_shipping_label` (again: reprint) |
-| עבור להזמנה הבאה, תחזור להזמנה הקודמת | `next_order`, `previous_order` |
+| תדפיס מדבקה, שלוף לי מדבקה, תדפיס שוב | `print_shipping_label` (again: reprint) |
+| עבור להזמנה הבאה, תחזור להזמנה הקודמת | `next_order`, `previous_order` (refused until the order is packed and completed; the answer says what is left) |
 | תשהה, דלג כי … | `pause_order`, `skip_order` (with the reason) |
 | עזרה | the examples |
 

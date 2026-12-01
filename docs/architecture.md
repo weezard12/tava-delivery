@@ -45,9 +45,15 @@ The service packs a *fulfillment*: one Konimbo order, or several a person chose 
 ```
 READY ─claim─▶ PACKING ─complete─▶ PACKED ─store confirms pickup status─▶ COMPLETED
   ▲               │  │                └─reopen (before the pickup status is sent)─▶ PACKING
-  └─release/next──┘  └─missing stock + leave─▶ AWAITING_INVENTORY ─stock arrived─▶ READY
+  └─pause/skip────┘  └─missing stock + leave─▶ AWAITING_INVENTORY ─stock arrived─▶ READY
 REVIEW (duplicate or unverified payment) ─person decides─▶ READY or CANCELLED
 ```
+
+"Next" never leaves an order half packed: while the packer holds an order, it is refused until
+every product and packing note is marked and the order is completed, so nothing is left out of
+a box and no packed order misses its awaiting pickup status (`order_not_finished`, which says
+what is left, and `order_not_completed`). Pausing, skipping with a reason or reporting
+something missing still leaves it. "Previous" may also leave an order nothing was marked in yet.
 
 Progress is an event log (`packing_events`), so undo is "reverse the last confirmation" and
 the history of every order is kept.
