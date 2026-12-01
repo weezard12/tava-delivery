@@ -1,17 +1,19 @@
-"""Konimbo's order API (v1), as documented in github.com/konimbo/API-Documentation.
+"""Konimbo's order and product API (v1), as documented in github.com/konimbo/API-Documentation.
 
 Only documented endpoints are used: ``GET /orders`` (filtered by status and creation time),
-``GET /orders/{id}``, ``PUT /orders/{id}`` (append statuses) and ``GET /items/{id}``. Every
-read names the fields it wants (``attributes``), so payment card details are never asked
-for; any field that comes back unasked is dropped by the parser and never stored or logged.
+``GET /orders/{id}``, ``PUT /orders/{id}`` (append statuses), ``GET /items`` (the catalog and
+its stock, a page at a time) and ``GET /items/{id}``. Every read names the fields it wants
+(``attributes``), so payment card details are never asked for; any field that comes back
+unasked is dropped by the parser and never stored or logged.
 
 Konimbo allows 100 requests per 10 minutes per token and answers 401 both for a bad token and
 for a blocked one. The client keeps its own budget below that, so the warehouse never gets
 the store's token blocked. Two clients of one token (safe and normal mode) share one budget.
 
 A read-only client (safe mode) cannot write at all: ``append_status`` refuses, and below it
-the HTTP transport lets out only the three reads above (a GET with no body to ``/orders``,
-``/orders/{id}`` or ``/items/{id}``) and refuses anything else before it leaves the process.
+the HTTP transport lets out only the four reads above (a GET with no body to ``/orders``,
+``/orders/{id}``, ``/items`` or ``/items/{id}``) and refuses anything else before it leaves
+the process.
 """
 
 import logging
@@ -30,7 +32,15 @@ import httpx
 from ..core.config import KONIMBO_URL
 from ..domain.enums import LineKind
 from ..domain.errors import ProviderError
-from ..domain.ports import ProductInfo, StoreLine, StoreOrder, StoreStatus
+from ..domain.ports import (
+    ProductInfo,
+    ProductPage,
+    StockVariant,
+    StoreLine,
+    StoreOrder,
+    StoreProduct,
+    StoreStatus,
+)
 
 logger = logging.getLogger("teva_delivery.konimbo")
 
@@ -40,11 +50,14 @@ ORDER_FIELDS = (
     "created_at,items,upgrades,shipping,statuses"
 )
 ITEM_FIELDS = "id,title,images"
+# The catalog's stock: simple stock (quantity) and the stock of each variant (inventory).
+PRODUCT_FIELDS = "id,title,code,quantity,inventory,visible"
+MAX_VARIANTS = 100
 WINDOW_SECONDS = 600
 MAX_PAGES = 50
 TIMEOUT = httpx.Timeout(20.0, connect=5.0)
 # The only requests a read-only client lets out, below the client's base path.
-READ_PATHS = re.compile(r"/orders(/\d{1,20})?|/items/\d{1,20}")
+READ_PATHS = re.compile(r"/orders(/\d{1,20})?|/items(/\d{1,20})?")
 
 
 def _text(value: object, limit: int = 500) -> str | None:
@@ -78,6 +91,28 @@ def _quantity(value: object) -> int:
         return max(int(float(str(value))), 0)
     except ValueError, OverflowError:
         return 0
+
+
+def _stock(value: object) -> int | None:
+    """A stock count as Konimbo gives it ("10", 10, "10.0"); it may be below zero. ``None``
+    when there is no number."""
+    if value is None or isinstance(value, bool) or str(value).strip() == "":
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    if not number.is_finite() or abs(number) > 10**9:
+        return None
+    return int(number)
+
+
+def _flag(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return None
 
 
 KEY_LENGTH = 120  # lines.store_key
@@ -178,6 +213,37 @@ def parse_order(data: dict[str, Any]) -> StoreOrder:
     )
 
 
+def parse_product(data: dict[str, Any]) -> StoreProduct | None:
+    """A catalog entry: its ID, title, SKU and stock. ``None`` when it has no ID."""
+    item_id = _text(data.get("id"), 40)
+    if item_id is None or not item_id.isdigit():
+        return None
+    variants: list[StockVariant] = []
+    for entry in data.get("inventory") or []:
+        if not isinstance(entry, dict) or len(variants) >= MAX_VARIANTS:
+            continue
+        code = _text(entry.get("code"), 120)
+        if code is None:
+            continue
+        topic = _text(entry.get("upgrade_topic_title"), 200)
+        title = _text(entry.get("upgrade_title") or entry.get("title"), 200)
+        variants.append(
+            StockVariant(
+                code=code,
+                title=(f"{topic}: {title}" if topic and title else title or topic),
+                free=_stock(entry.get("free")),
+            )
+        )
+    return StoreProduct(
+        item_id=item_id,
+        title=_text(data.get("title")),
+        code=_text(data.get("code"), 120),
+        quantity=_stock(data.get("quantity")),
+        visible=_flag(data.get("visible")),
+        variants=tuple(variants),
+    )
+
+
 def next_page(header: str | None) -> int | None:
     """The page number of rel="next" in an X-Pagination-Links header, if there is one."""
     if not header:
@@ -229,9 +295,10 @@ class RequestBudget:
 
 
 class ReadOnlyTransport(httpx.BaseTransport):
-    """Lets out only Konimbo's three reads: a GET with no body to ``/orders``, ``/orders/{id}``
-    or ``/items/{id}`` below ``base_path``. Anything else is refused before it leaves the
-    process, so safe mode cannot change the store whatever the code above it asks for."""
+    """Lets out only Konimbo's four reads: a GET with no body to ``/orders``, ``/orders/{id}``,
+    ``/items`` or ``/items/{id}`` below ``base_path``. Anything else is refused before it
+    leaves the process, so safe mode cannot change the store whatever the code above it asks
+    for."""
 
     def __init__(self, inner: httpx.BaseTransport, base_path: str = "") -> None:
         self._inner = inner
@@ -481,6 +548,32 @@ class KonimboClient:
             None,
         )
         return ProductInfo(item_id=item_id, title=_text(data.get("title")), image_url=url)
+
+    def list_products(self, page: int) -> ProductPage:
+        """One page of the catalog (Konimbo pages by 20), oldest product first, so a new
+        product joins the last page instead of moving the others."""
+        if page < 1 or page > 10_000:
+            raise ProviderError("konimbo_rejected", sent=False)
+        response = self._request(
+            "GET",
+            "/items",
+            params={"attributes": PRODUCT_FIELDS, "sort_by": "id", "page": str(page)},
+        )
+        data = self._json(response)
+        if not isinstance(data, list):
+            unexpected("items", f"a list, not {type(data).__name__}")
+        products = tuple(
+            product
+            for entry in data
+            if isinstance(entry, dict) and (product := parse_product(entry)) is not None
+        )
+        total = response.headers.get("x-pagination-total", "")
+        following = next_page(response.headers.get("x-pagination-links")) if data else None
+        return ProductPage(
+            products=products,
+            next_page=following if following is not None and following > page else None,
+            total=int(total) if total.isdigit() else None,
+        )
 
 
 def _path(value: str) -> str:

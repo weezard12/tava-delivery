@@ -64,6 +64,38 @@ class ProductInfo:
     image_url: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class StockVariant:
+    """One stock variant of a product (Konimbo's complex stock): its SKU and units free."""
+
+    code: str
+    title: str | None
+    free: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoreProduct:
+    """A product of the store's catalog and its stock. ``quantity`` is ``None`` when the store
+    gave no number (stock not kept for it)."""
+
+    item_id: str
+    title: str | None
+    code: str | None
+    quantity: int | None
+    visible: bool | None = None
+    variants: tuple[StockVariant, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProductPage:
+    """One page of the catalog: its products, the next page's number, and how many there are
+    in all when the store says."""
+
+    products: tuple[StoreProduct, ...]
+    next_page: int | None
+    total: int | None = None
+
+
 class OrderStore(Protocol):
     """The store (Konimbo). Reads are safe to repeat; ``append_status`` is not."""
 
@@ -83,6 +115,10 @@ class OrderStore(Protocol):
     ) -> StoreOrder: ...
 
     def get_product(self, item_id: str) -> ProductInfo | None: ...
+
+    def list_products(self, page: int) -> ProductPage:
+        """One page of the catalog with each product's stock (one request)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

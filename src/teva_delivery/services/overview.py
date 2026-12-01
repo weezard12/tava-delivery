@@ -135,7 +135,10 @@ class Overview:
         store = self.context.providers.store
         with self.context.db.session() as session:
             runs = session.scalars(
-                select(SyncRun).order_by(SyncRun.started_at.desc()).limit(RECENT_RUNS)
+                select(SyncRun)
+                .where(SyncRun.kind == "konimbo.import")
+                .order_by(SyncRun.started_at.desc())
+                .limit(RECENT_RUNS)
             ).all()
 
             def jobs(state: JobState) -> list[Job]:

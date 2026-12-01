@@ -21,13 +21,13 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
 - `src/teva_delivery/providers/` - Konimbo, Cargo, teva-printer, workspace sign-in, speech,
   Claude, and the demo providers; `factory.py` builds what the settings configure.
 - `src/teva_delivery/services/` - the use cases (`work`, `packing`, `voice`, `completion`,
-  `shipments`, `printing`, `jobs`, `sync`, `duplicates`, `aliases`, `overview`, `worker`),
-  `container.py`, which wires them, `stores.py`: the three Konimbo modes (the mock store,
-  safe mode, normal mode), each with its own database and services, and the one the screens
-  serve, and `confirmation.py`: normal mode's confirmation before a write to the real store.
+  `shipments`, `printing`, `jobs`, `sync`, `stock`, `duplicates`, `aliases`, `overview`,
+  `worker`), `container.py`, which wires them, `stores.py`: the three Konimbo modes (the mock
+  store, safe mode, normal mode), each with its own database and services, and the one the
+  screens serve, and `confirmation.py`: normal mode's confirmation before a write to the real
+  store.
 - `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`,
-  `logs.py`),
-  dependencies (sign-in), error handlers, the request-ID middleware.
+  `logs.py`, `stock.py`), dependencies (sign-in), error handlers, the request-ID middleware.
 - `src/teva_delivery/mock_konimbo/` - a mock Konimbo store for tests and trials (its own
   process, `python -m teva_delivery.mock_konimbo`); the service never imports it.
 - `stt/` - the separate speech recognition service (faster-whisper, Python 3.12 image).
@@ -68,7 +68,7 @@ SQLite and PostgreSQL.
   passing.
 - **Live mode is safe by default.** `konimbo_writes` and `cargo_writes` are off until set; a job
   in test mode is recorded, not sent. Safe mode, the default, never writes: its Konimbo client
-  lets out only Konimbo's three documented reads, and it has no Cargo or printer. Normal mode
+  lets out only Konimbo's four documented reads, and it has no Cargo or printer. Normal mode
   writes only when an admin chose it among the modes (alone, only with `konimbo_writes`), is
   never chosen by itself, a choice made before safe mode existed never resumes it, its worker
   claims no job while another mode is on the screens (`Context.jobs_on_hold`), and a request
@@ -100,7 +100,7 @@ Providers are tested with `httpx.MockTransport` (`httpx2.MockTransport` for the 
 | --- | --- |
 | Hebrew parser, domain rules, settings, wiring | `tests/unit/` |
 | Konimbo, Cargo, teva-printer, speech, sign-in and AI clients | `tests/providers/` |
-| Packing, voice, shipments, jobs, sync, duplicates | `tests/services/` |
+| Packing, voice, shipments, jobs, sync, stock, duplicates | `tests/services/` |
 | HTTP endpoints and the WebSocket | `tests/api/` |
 | PostgreSQL (locking, concurrency, migrations) | `tests/integration/` (marked `postgres`) |
 

@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from ..core.clock import Clock, utc_now
-from ..providers.demo import PRODUCTS, SELF_PICKUP, cargo_comment, demo_orders, store_order
+from ..providers.demo import (
+    PRODUCTS,
+    SELF_PICKUP,
+    cargo_comment,
+    catalog_items,
+    demo_orders,
+    store_order,
+)
 
 # The store's status options. A status written with one of these titles changes the order's
 # state; any other title (the warehouse note title) only adds a line to its history.
@@ -256,11 +263,19 @@ class MockStore:
             return order
 
     def item(self, item_id: str) -> dict[str, Any] | None:
-        product = PRODUCTS.get(item_id)
-        if product is None:
+        found = next((item for item in catalog_items() if str(item["id"]) == item_id), None)
+        if found is None:
             return None
         # No pictures: the service takes only https picture links, and there are none here.
-        return {"id": int(item_id), "title": product[0], "code": product[1], "images": []}
+        return {**found, "images": []}
+
+    def items(self, page: int) -> tuple[list[dict[str, Any]], bool, int]:
+        """Konimbo's ``GET /items``: one page of the catalog with its stock, whether another
+        page follows, and how many products there are in all."""
+        found = catalog_items()
+        size = self.options.per_page
+        start = (page - 1) * size
+        return found[start : start + size], len(found) > start + size, len(found)
 
     def summary(self) -> list[dict[str, Any]]:
         with self._state(write=False) as state:

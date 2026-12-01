@@ -5,7 +5,7 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
                                                             │  ├─ API + WebSocket events
                                                             │  └─ worker thread: outbox jobs, import, status sync
                                                             ├─▶ PostgreSQL (state, outbox, audit)
-                                                            ├─▶ Konimbo API v1 (orders, statuses, product pictures)
+                                                            ├─▶ Konimbo API v1 (orders, statuses, products and stock)
                                                             ├─▶ Cargo API v2 (label links; shipments in the cargo source)
                                                             ├─▶ teva-printer (Cargo labels, the employee's session passed on)
                                                             ├─▶ stt (local faster-whisper, Hebrew)
@@ -26,7 +26,8 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
   versions. A provider that is not configured is `None`, and the service says so on the screen.
 - `services/`: the use cases. `work` (queue, claiming, navigation), `packing` (actions),
   `voice`, `completion` (what happens after packing), `shipments`, `printing`, `jobs` (Konimbo
-  writes and finding the shipment number), `sync` (the import), `duplicates`, `aliases`,
+  writes and finding the shipment number), `sync` (the import), `stock` (the stock screen:
+  the catalog read a few pages at a time, and what the open orders need), `duplicates`, `aliases`,
   `overview` (readiness, settings), `worker` (the outbox runner), `stores` and `confirmation`.
   In live mode up to three stores run side by side, the modes an admin chooses between: the
   mock Konimbo store (`TEVA_KONIMBO_MOCK_URL`), safe mode (the real Konimbo through a

@@ -680,7 +680,8 @@ class Sync:
         if store is None or not context.settings.product_images or limit == 0:
             return
         with context.db.session() as session:
-            known = select(Product.item_id)
+            # A product the stock screen read has a row already, but no picture yet.
+            known = select(Product.item_id).where(Product.fetched_at.is_not(None))
             wanted = session.scalars(
                 select(Line.item_id)
                 .join(Fulfillment, Fulfillment.id == Line.fulfillment_id)
@@ -700,14 +701,13 @@ class Sync:
             except ProviderError:
                 break
             with context.db.session(write=True) as session:
-                if session.get(Product, item_id) is not None:
+                row = session.get(Product, item_id)
+                if row is None:
+                    row = Product(item_id=item_id)
+                    session.add(row)
+                elif row.fetched_at is not None:
                     continue
-                session.add(
-                    Product(
-                        item_id=item_id,
-                        title=product.title if product else None,
-                        image_url=product.image_url if product else None,
-                        fetched_at=context.now(),
-                        found=product is not None,
-                    )
-                )
+                row.title = (product.title if product else None) or row.title
+                row.image_url = product.image_url if product else None
+                row.fetched_at = context.now()
+                row.found = product is not None

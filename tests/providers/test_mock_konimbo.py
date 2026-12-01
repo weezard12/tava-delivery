@@ -168,6 +168,8 @@ def test_unknown_orders_and_items(store: MockStore) -> None:
         "id": 1001,
         "title": "סרום שפע לשיער 50 מ״ל",
         "code": "SRM-50",
+        "quantity": 3,
+        "visible": True,
         "images": [],
     }
     assert store.item("9") is None
@@ -399,3 +401,25 @@ def test_serve_needs_a_token_and_seeds_the_store(
     code, _, _ = run(capsys, "--data", str(data), "serve", "--port", "8123")
     assert code == 0 and data.exists()
     assert (served["host"], served["port"], served["access_log"]) == ("127.0.0.1", 8123, False)
+
+
+def test_the_mock_catalog_pages_with_its_stock(tmp_path: Path, clock: ManualClock) -> None:
+    store = MockStore(tmp_path / "konimbo-mock.json", clock=clock, options=MockOptions(per_page=5))
+    store.reset()
+    konimbo = client(store)
+    first = konimbo.list_products(1)
+    assert (len(first.products), first.next_page, first.total) == (5, 2, 12)
+    assert (first.products[0].item_id, first.products[0].quantity) == ("1001", 3)
+    last = konimbo.list_products(3)
+    assert (len(last.products), last.next_page) == (2, None)
+    gift = next(product for product in last.products if product.item_id == "1011")
+    assert [(variant.code, variant.free) for variant in gift.variants] == [
+        ("GIFT-S", 4),
+        ("GIFT-L", 0),
+    ]
+    api = TestClient(create_app(store, TOKEN))
+    assert api.get("/v1/items", params={"token": TOKEN, "page": "0"}).status_code == 400
+    assert api.get("/v1/items", params={"token": TOKEN, "page": "x"}).status_code == 400
+    assert api.get("/v1/items", params={"token": "wrong"}).status_code == 401
+    answer = api.get("/v1/items", params={"token": TOKEN, "page": "9"})
+    assert answer.status_code == 200 and answer.json() == []

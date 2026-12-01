@@ -284,6 +284,59 @@ class SyncView(BaseModel):
     konimbo_requests_left: int | None
 
 
+class StockVariantView(BaseModel):
+    code: str
+    title: str | None
+    free: int | None
+    needed: int
+    missing: int | None
+
+
+class StockProductView(BaseModel):
+    """One product on the stock screen: the store's stock next to what open orders need."""
+
+    item_id: str | None
+    title: str
+    code: str | None
+    image_url: str | None
+    # The store's stock (simple stock). None: the store keeps no number for it, or it was not
+    # read (``in_catalog`` False).
+    quantity: int | None
+    variants: list[StockVariantView]
+    in_catalog: bool
+    visible: bool | None
+    # Units the open orders still need from the shelf (ordered, not yet in a box).
+    needed: int
+    orders: int
+    awaiting_orders: int
+    # Units packers reported missing.
+    reported_missing: int
+    # What is missing, by the rule in ``StockView.counts_open_orders``; None when the stock
+    # is not known.
+    missing: int | None
+
+
+class StockReadView(BaseModel):
+    """How far the reading of the store's catalog has come."""
+
+    started_at: datetime | None
+    completed_at: datetime | None
+    in_progress: bool
+    products_read: int
+    total: int | None
+    last_run: SyncRunView | None
+
+
+class StockView(BaseModel):
+    can_read: bool
+    counts_open_orders: bool
+    read: StockReadView
+    products: list[StockProductView]
+    products_short: int
+    units_missing: int
+    awaiting_orders: int
+
+
 class Readiness(BaseModel):
     ready: bool
     missing: list[str]

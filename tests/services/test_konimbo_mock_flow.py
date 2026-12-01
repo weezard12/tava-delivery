@@ -159,6 +159,20 @@ def test_new_mock_orders_arrive_with_the_next_import(live: Services, mock: MockS
     assert (second.counts["created"], second.counts["left"]) == (2, 0)
 
 
+def test_the_stock_screen_reads_the_mock_catalog_through_the_real_client(
+    live: Services, mock: MockStore
+) -> None:
+    live.sync.run()
+    run = live.stock.read()
+    assert run is not None and (run.outcome, run.counts) == (
+        "succeeded",
+        {"pages": 1, "products": 12},
+    )
+    view = live.stock.view()
+    assert (len(view.products), view.products_short) == (12, 3)
+    assert view.read.total == 12 and not view.read.in_progress
+
+
 def test_a_database_of_mock_orders_never_serves_konimbo(
     live: Services, tmp_path: Path, clock: ManualClock
 ) -> None:

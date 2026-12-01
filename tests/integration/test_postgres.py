@@ -125,3 +125,16 @@ def test_an_order_that_fails_in_the_database_leaves_the_others_imported(
     run = empty.sync.run()
     assert (run.outcome, run.error, run.counts["failed"]) == ("partial", "orders_not_imported", 1)
     assert run.counts["created"] > 0
+
+
+def test_the_stock_screen_on_postgresql(postgres: Services, clock: ManualClock) -> None:
+    first = postgres.stock.read()
+    assert first is not None and first.outcome == "succeeded"
+    clock.advance(600)
+    again = postgres.stock.read()  # a second whole reading marks nothing as gone
+    assert again is not None and again.outcome == "succeeded"
+    view = postgres.stock.view()
+    assert len(view.products) == 12 and all(entry.in_catalog for entry in view.products)
+    assert (view.products_short, view.units_missing) == (3, 5)
+    gift = next(entry for entry in view.products if entry.item_id == "1011")
+    assert [variant.code for variant in gift.variants] == ["GIFT-S", "GIFT-L"]
