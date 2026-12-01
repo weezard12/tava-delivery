@@ -162,6 +162,7 @@ def test_choosing_a_category_or_a_batch(services: Services) -> None:
     batch = list(reversed(regular))
     chosen = services.work.choose(DANA, category=None, batch=batch)
     assert chosen.position.batch
+    services.work.release(DANA, first.id)
     nxt = services.work.next(DANA).fulfillment
     assert nxt is not None and nxt.id == batch[0]
     with pytest.raises(ServiceError) as empty:

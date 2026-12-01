@@ -4,7 +4,8 @@ An employee holds one order at a time. Opening an order claims it with a lease t
 action renews; nobody else can change it while the lease runs. Leaving an order keeps its
 progress: it goes back as paused, or to awaiting inventory when something was reported
 missing (and only then is Konimbo told). "Previous" works like a browser's back button over
-the orders this employee opened.
+the orders this employee opened. "Next" and "previous" never leave an order half packed: the
+packer marks what went in, reports what is missing, or pauses or skips the order first.
 """
 
 from datetime import timedelta
@@ -19,6 +20,7 @@ from ..domain.enums import (
     Category,
     EventKind,
     FulfillmentState,
+    NoteKind,
     PrintMode,
 )
 from ..domain.errors import ServiceError
@@ -27,8 +29,8 @@ from ..domain.ports import PrintCredentials
 from ..persistence.models import Fulfillment, WorkSession
 from .completion import PURPOSE_INVENTORY, PURPOSE_RESTORE, Completion, jobs_with, store_job
 from .context import Context
-from .packing import ActionInput, Packing
-from .presenter import Presenter, active_lines, progress_of
+from .packing import ActionInput, Packing, amount
+from .presenter import Presenter, active_lines, line_facts, progress_of
 from .printing import Printing
 from .records import audit, changed, get_fulfillment, held_by_other, log_event, move
 from .views import ActionResult, FulfillmentView, Position, QueueCount, QueueView, WorkView
@@ -55,6 +57,31 @@ LISTED = (
     FulfillmentState.PACKED,
 )
 CATEGORY_ORDER = {category: index for index, category in enumerate(QUEUE_CATEGORIES)}
+# Products named when an order is not finished; the rest are counted.
+UNFINISHED_NAMED = 3
+
+
+def unfinished(fulfillment: Fulfillment) -> str | None:
+    """What is still to be packed, in words, or None when every product is in the box and
+    every packing note is done."""
+    lines = [line for line in active_lines(fulfillment) if line_facts(line).remaining > 0]
+    notes = sum(
+        1
+        for note in fulfillment.notes
+        if note.kind == NoteKind.PACKING and note.confirmed_at is None
+    )
+    if not lines and not notes:
+        return None
+    parts = [amount(line_facts(line).remaining, line.title) for line in lines[:UNFINISHED_NAMED]]
+    if len(lines) > UNFINISHED_NAMED:
+        parts.append(f"ועוד {len(lines) - UNFINISHED_NAMED} מוצרים")
+    if notes:
+        parts.append("הוראת אריזה אחת" if notes == 1 else f"{notes} הוראות אריזה")
+    return (
+        "ההזמנה עוד לא נארזה עד הסוף. נשאר: "
+        + ", ".join(parts)
+        + ". סמנו מה ששמתם, דווחו על מה שחסר, או השהו את ההזמנה או דלגו עליה עם סיבה."
+    )
 
 
 class Work:
@@ -241,6 +268,7 @@ class Work:
         context = self.context
         with context.db.session(write=True) as session:
             row = self._session_of(session, actor)
+            self._require_finished(session, actor, row)
             candidate = self._next_candidate(session, actor, row)
             if candidate is None:
                 if row.current_id is not None:
@@ -305,6 +333,7 @@ class Work:
         context = self.context
         with context.db.session(write=True) as session:
             row = self._session_of(session, actor)
+            self._require_finished(session, actor, row, untouched_may_leave=True)
             history = list(row.history)
             while history:
                 fulfillment_id = history.pop()
@@ -327,6 +356,40 @@ class Work:
                 return self._view(session, actor, row, fulfillment)
             row.history = []
             raise ServiceError("no_previous_order")
+
+    def _require_finished(
+        self,
+        session: Session,
+        actor: Principal,
+        row: WorkSession,
+        *,
+        untouched_may_leave: bool = False,
+    ) -> None:
+        """Refuse to move on from an order this employee is packing until it is completed, so
+        nothing is left out of a box and no packed order misses its awaiting pickup status.
+        Pausing or skipping it, or reporting something missing (the whole order then waits
+        for stock), still leaves it. Going back may leave an order nothing was marked in yet,
+        one opened by mistake."""
+        if row.current_id is None:
+            return
+        current = session.get(Fulfillment, row.current_id)
+        if (
+            current is None
+            or current.state != FulfillmentState.PACKING
+            or current.assigned_to != actor.id
+            or any(line.missing for line in active_lines(current))
+        ):
+            return
+        if untouched_may_leave:
+            touched = progress_of(current).units_confirmed > 0 or any(
+                note.confirmed_at for note in current.notes
+            )
+            if not touched:
+                return
+        left = unfinished(current)
+        if left is not None:
+            raise ServiceError("order_not_finished", message=left)
+        raise ServiceError("order_not_completed")
 
     def release(self, actor: Principal, fulfillment_id: int) -> WorkView:
         """Pause: put the order back with its progress, and stand on nothing."""

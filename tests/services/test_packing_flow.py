@@ -201,12 +201,50 @@ def test_missing_stock_moves_the_order_out_and_back(ready: Services, clock: Manu
     assert store(ready).get_order(order_id).status_title == "איחוד הזמנות"
 
 
+def test_next_waits_until_the_order_is_packed_and_completed(ready: Services) -> None:
+    view = ready.work.next(DANA).fulfillment
+    assert view is not None
+    with pytest.raises(ServiceError) as refused:
+        ready.work.next(DANA)
+    assert refused.value.code == "order_not_finished"
+    # It says what is still to be packed.
+    assert view.lines[0].title in refused.value.message
+    act(ready, DANA, view.id, Action.CONFIRM_PRODUCT, line_id=view.lines[0].id)
+    with pytest.raises(ServiceError) as back:
+        ready.work.previous(DANA)
+    assert back.value.code == "order_not_finished"
+    current = ready.work.current(DANA).fulfillment
+    assert current is not None and current.id == view.id
+    assert current.state is FulfillmentState.PACKING
+    pack_everything(ready, DANA, ready.work.show(DANA, view.id))
+    with pytest.raises(ServiceError) as packed:
+        ready.work.next(DANA)
+    assert packed.value.code == "order_not_completed"
+    act(ready, DANA, view.id, Action.COMPLETE_ORDER)
+    following = ready.work.next(DANA).fulfillment
+    assert following is not None and following.id != view.id
+
+
+def test_pausing_or_skipping_still_leaves_an_unfinished_order(ready: Services) -> None:
+    first = ready.work.next(DANA).fulfillment
+    assert first is not None
+    act(ready, DANA, first.id, Action.CONFIRM_PRODUCT, line_id=first.lines[0].id)
+    act(ready, DANA, first.id, Action.PAUSE_ORDER)
+    assert ready.work.show(DANA, first.id).state is FulfillmentState.PAUSED
+    second = ready.work.next(DANA).fulfillment
+    assert second is not None and second.id != first.id
+    act(ready, DANA, second.id, Action.SKIP_ORDER, reason="הלקוח ביקש לחכות")
+    assert ready.work.show(DANA, second.id).state is FulfillmentState.SKIPPED
+
+
 def test_previous_returns_to_the_last_order(ready: Services) -> None:
     first = ready.work.next(DANA).fulfillment
     assert first is not None
     act(ready, DANA, first.id, Action.CONFIRM_PRODUCT, line_id=first.lines[0].id)
+    act(ready, DANA, first.id, Action.PAUSE_ORDER)
     second = ready.work.next(DANA).fulfillment
     assert second is not None and second.id != first.id
+    # Nothing marked in the second order yet: going back leaves it.
     back = ready.work.previous(DANA).fulfillment
     assert back is not None and back.id == first.id
     assert back.progress.units_confirmed == 1
