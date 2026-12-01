@@ -93,9 +93,10 @@ class Settings(BaseSettings):
 
     # Konimbo, the store. Konimbo stays the source of every commercial fact.
     konimbo_token: SecretStr = SecretStr("")
-    # Normal mode, the only one that writes to Konimbo, can be chosen only when this is true.
-    # Until then the token is used read only, in safe mode. Turning it off takes the screens
-    # out of normal mode at the next start.
+    # Normal mode, the only one that writes to Konimbo, writes when an admin chose it among the
+    # modes on the settings screen, each write after the person confirms it. This setting
+    # matters only when normal mode runs alone (no safe mode, no mock store): its writes then
+    # reach Konimbo only when this is true, and are recorded in test mode until then.
     konimbo_writes: bool = False
     # Safe mode's own database: real orders, the packing done on them, and the writes that
     # were kept instead of sent. Never Konimbo's (normal mode's) database.

@@ -22,7 +22,7 @@ never logged and never shown on the screen.
 | Service | `MODE`, `DATA_DIR`, `TIMEZONE` (Asia/Jerusalem), `LOG_FORMAT` (`json` in deployments), `LOG_LEVEL` |
 | Database | `POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`, `_SSLMODE` |
 | Sign-in | `AUTH_URL` (the workspace auth service), `AUTH_SERVICE_KEY` (= `TEVA_AUTH_DELIVERY_KEY` there), `AUTH_COOKIE_NAME` |
-| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_SAFE_DATABASE` (safe mode's database), `KONIMBO_MOCK_URL`, `KONIMBO_MOCK_TOKEN` and `KONIMBO_MOCK_DATABASE` (the mock store), `KONIMBO_WRITES` (allows normal mode), `KONIMBO_STATUS_*`, `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS`, `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES` |
+| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_SAFE_DATABASE` (safe mode's database), `KONIMBO_MOCK_URL`, `KONIMBO_MOCK_TOKEN` and `KONIMBO_MOCK_DATABASE` (the mock store), `KONIMBO_WRITES` (normal mode's writes when it runs alone), `KONIMBO_STATUS_*`, `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS`, `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES` |
 | Cargo | `CARGO_TOKEN`, `CARGO_WRITES`, `CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `CARGO_FROM_*`, `SHIPMENT_SOURCE`, `SHIPMENT_NUMBER_PATTERN`, `SHIPPING_RULES` (JSON), `CARGO_STATUS_SYNC_MINUTES` |
 | Labels | `PRINTER_URL`, `PRINTER_TOKEN` (standalone teva-printer only), `LABEL_PRINTER_ID`, `PRINT_DIRECT`, `AUTO_PRINT`, `REQUIRE_LABEL_PRINT` |
 | Voice | `STT_URL`, `STT_TOKEN`, `STT_MIN_CONFIDENCE`, `VOICE_DUPLICATE_SECONDS`, `VOICE_TRANSCRIPT_DAYS`, `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `AI_MODEL` |
@@ -96,8 +96,8 @@ Each step can be checked on the screen before the next one.
    `/services/delivery/` to `teva-delivery:8000`, WebSocket included.
 4. **Deploy in live mode** with only the above. The screen opens with an empty queue and says
    Konimbo, Cargo and the printer are not connected.
-5. **Konimbo, safe mode.** Add `TEVA_KONIMBO_TOKEN`; keep `TEVA_KONIMBO_WRITES=false`
-   (`deploy/setup-konimbo-modes.sh` does both, below). The screens start in safe mode. On the
+5. **Konimbo, safe mode.** Add `TEVA_KONIMBO_TOKEN` (`deploy/setup-konimbo-modes.sh` does it,
+   below). The screens start in safe mode. On the
    settings screen press *Learn the store's statuses* and choose the exact names of the
    five categories, awaiting pickup, the warehouse note title (one that is not a store
    status) and the transmit status. Check that the queue shows the right orders. Packing works;
@@ -105,10 +105,8 @@ Each step can be checked on the screen before the next one.
 6. **Cargo labels.** Add `TEVA_CARGO_TOKEN` and the customer codes. Set
    `TEVA_PRINTER_URL=http://teva-printer:8000` and choose the label printer on the settings
    screen. Link a real shipment by hand on a test order and print its label.
-7. **Normal mode.** Only after the mock store and safe mode worked:
-   `bash deploy/setup-konimbo-modes.sh --allow-normal` (`TEVA_KONIMBO_WRITES=true`), then
-   choose normal mode on the settings screen and choose the status names again (each mode keeps
-   its own settings). Pack one real order end to end, confirming each write the screen asks
+7. **Normal mode.** Only after the mock store and safe mode worked: choose normal mode on the
+   settings screen and choose the status names again (each mode keeps its own settings). Pack one real order end to end, confirming each write the screen asks
    about, and check in Konimbo that the transmit status, the Cargo shipment and awaiting pickup
    appear. Only with the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
 8. **Voice.** Set `TEVA_STT_URL=http://teva-delivery-stt:9000` and a `TEVA_STT_TOKEN`;
@@ -124,7 +122,7 @@ says what each does.
 | --- | --- | --- | --- |
 | Mock store | קונימבו מדומה | `TEVA_KONIMBO_MOCK_URL` (below) | never |
 | Safe mode | מצב בטוח | `TEVA_KONIMBO_TOKEN` and `delivery_safe` | never |
-| Normal mode | מצב רגיל | `TEVA_KONIMBO_TOKEN` and `TEVA_KONIMBO_WRITES=true` | after the person confirms each write |
+| Normal mode | מצב רגיל | `TEVA_KONIMBO_TOKEN` | after the person confirms each write |
 
 With no choice recorded, the screens start in the safest mode that runs, never in normal mode
 while another one runs.
@@ -132,22 +130,20 @@ while another one runs.
 **The quick way.** On the Docker server, `bash deploy/setup-konimbo-modes.sh` (or download it
 from the repository). It reads the running service's settings, asks for the Konimbo API key
 when the service has none (typed, not shown, never left in a file), creates `delivery_safe`
-through the PostgreSQL container, keeps `TEVA_KONIMBO_WRITES=false`, stores the new
-`RUNTIME_ENV` and starts the deploy when the GitHub CLI is signed in, or prints what to paste,
-and waits for safe mode's first import. Options: `--new-key` replaces the key,
-`--allow-normal` allows normal mode, `--lock-normal` locks it again, and `--check` only does the
-waiting. Running it twice is safe.
+through the PostgreSQL container, stores the new `RUNTIME_ENV` and starts the deploy when the
+GitHub CLI is signed in, or prints what to paste, and waits for safe mode's first import.
+Options: `--new-key` replaces the key, and `--check` only does the waiting. Running it twice is
+safe.
 
 By hand:
 
 1. **Safe mode's database.** The deploy creates it. To do it yourself: `docker exec -u
    postgres teva-postgres-postgres-1 psql -c 'CREATE DATABASE delivery_safe OWNER delivery'`.
-2. **RUNTIME_ENV.** Add `TEVA_KONIMBO_TOKEN=<the API key>` and keep
-   `TEVA_KONIMBO_WRITES=false`; `TEVA_KONIMBO_SAFE_DATABASE` defaults to `delivery_safe`.
-   Deploy. The settings screen lists the three modes, and the screens serve safe mode.
-3. **Normal mode.** Set `TEVA_KONIMBO_WRITES=true` and deploy; an admin then chooses normal
-   mode on the settings screen. Turning writes off again moves the screens back to safe mode
-   at the next start, and normal mode is not resumed by itself when they come back on.
+2. **RUNTIME_ENV.** Add `TEVA_KONIMBO_TOKEN=<the API key>`; `TEVA_KONIMBO_SAFE_DATABASE`
+   defaults to `delivery_safe`. Deploy. The settings screen lists the three modes, and the
+   screens serve safe mode.
+3. **Normal mode.** An admin chooses it on the settings screen; no server setting is needed.
+   Every warehouse screen warns while it is on, and each write to the store asks first.
 4. **Removing the key.** Remove `TEVA_KONIMBO_TOKEN` and deploy: safe and normal mode stop,
    and the screens serve the mock store. Safe mode's orders stay in `delivery_safe`.
 

@@ -93,8 +93,9 @@ orders, jobs and warehouse settings never meet.
   order in safe mode's database, and kept across imports until Konimbo itself gives the order a
   newer status. Safe mode has no Cargo client and no label printer: a label fetched for a real
   order would be printed for a test. It shares the API key's request budget with normal mode.
-- **Normal mode.** Can be chosen only when the server allows Konimbo writes
-  (`TEVA_KONIMBO_WRITES=true`), so no button alone can make the service write. A request that
+- **Normal mode.** An admin chooses it on the settings screen; it needs no server setting
+  beyond the API key, and is never chosen by itself while another mode runs. While it is on,
+  every warehouse screen warns that the work is on the real store. A request that
   would write to Konimbo or create a Cargo shipment is refused with `409
   store_write_unconfirmed` and the list of what it would change (`effects`), and nothing of it
   is kept. The screen shows the list and, once the person confirms, sends the same request
@@ -107,9 +108,11 @@ orders, jobs and warehouse settings never meet.
 
 **Choosing.** With no choice recorded, the screens serve the safest mode that runs: safe mode,
 then the mock store, never normal mode while another one runs. The choice is kept in normal
-mode's database, the switch is audited, and every open screen refetches at once. When the chosen mode is no longer allowed
-(writes were turned off), the screens fall back to the safest one and record it, so turning
-writes on again never resumes normal mode by itself. A mode whose database is missing or
+mode's database, the switch is audited, and every open screen refetches at once; a restart
+keeps it. A choice that cannot be honoured falls back to the safest mode, and the fallback is
+recorded: its mode is gone, it was made before safe mode existed (when "konimbo" meant Konimbo
+without writes), or it was made while safe mode did not run and now it does. A mode whose
+database is missing or
 unreachable is left out and shown as unavailable (`database_unavailable`); the others start.
 Every worker keeps running, so a job of another mode still finishes against its own store, but
 only the mode on the screens imports: safe and normal mode share one API key, whose request
@@ -119,9 +122,9 @@ names chosen in safe mode are chosen again in normal mode. `GET /api/v1/info` an
 lacks), each mode's readiness (`konimbo`, `konimbo_safe`, `konimbo_mock`) and
 `confirm_store_writes`. Every warehouse screen says which mode it serves.
 
-Without the mock store and safe mode (no `TEVA_KONIMBO_TOKEN`, no `TEVA_KONIMBO_MOCK_URL`),
-there is nothing to switch, and with a token but `TEVA_KONIMBO_WRITES` off every write is
-recorded as test mode.
+Without the mock store and safe mode there is nothing to switch. Normal mode alone (a token, no
+mock store, safe mode's database missing) was chosen by nobody, so its writes are recorded as
+test mode until `TEVA_KONIMBO_WRITES=true`.
 
 ## The mock store
 

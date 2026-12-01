@@ -5,9 +5,9 @@ In live mode the service runs up to three stores side by side:
 * ``mock``: the mock Konimbo store (``teva_delivery.mock_konimbo``), invented orders, no API key.
 * ``safe``: the real Konimbo through a read-only client. Writes are kept in safe mode's own
   database and never sent; nothing in it reaches Cargo or the label printer.
-* ``konimbo``: normal mode, the real Konimbo with writes. A person confirms each request that
-  writes to the store (``confirmation.py``). It can be chosen only when the server allows
-  Konimbo writes (``TEVA_KONIMBO_WRITES``), so no button alone can make the service write.
+* ``konimbo``: normal mode, the real Konimbo with writes. An admin chooses it on the settings
+  screen; it is never chosen by itself while another mode runs, every screen warns while it is
+  on, and a person confirms each request that writes to the store (``confirmation.py``).
 
 Each store has its own database, providers, services and worker, so their orders, jobs and
 settings never meet: the order numbers of the mock store and Konimbo can be the same, and a
@@ -18,8 +18,9 @@ mistaken for real work once normal mode starts.
 The screens serve one store at a time, the active one. Every worker keeps running its jobs, so
 a job of another store still finishes against its own store, but only the active store imports
 orders: safe and normal mode share one Konimbo token, whose request budget must not be spent
-twice. The choice is kept in the primary database and survives a restart; when the chosen
-store is no longer allowed (writes were turned off), the screens fall back to the safest one.
+twice. The choice is kept in the primary database and survives a restart. With no choice,
+or one that cannot be honoured (that mode is gone, or the choice was made before safe mode
+existed), the screens serve the safest mode: safe mode, then the mock store.
 """
 
 import logging
@@ -63,6 +64,10 @@ class Stores:
         self.unavailable: dict[str, str] = {}
         for stack in self.all():
             stack.context.serving = self._serving(stack)
+        # Normal mode writes when it is one of the modes an admin chooses between; alone it
+        # keeps TEVA_KONIMBO_WRITES (off: every write is recorded as test mode).
+        if primary.context.store_kind == "konimbo":
+            primary.context.normal_mode = self.switchable
 
     def _serving(self, stack: Services) -> Callable[[], bool]:
         def serving() -> bool:
@@ -102,43 +107,55 @@ class Stores:
         return None
 
     def allowed(self, store: str) -> bool:
-        """Whether the screens may serve ``store`` now."""
+        """Whether the screens may serve ``store`` now: normal mode needs the Konimbo token."""
         stack = self.stack_for(store)
         if stack is None:
             return False
         if store == "konimbo" and (self.safe is not None or self.mock is not None):
-            # Normal mode writes to the real store: only when the server allows it.
-            context = stack.context
-            return context.providers.store is not None and context.settings.konimbo_writes
+            return stack.context.providers.store is not None
         return True
 
     def switchable(self) -> bool:
         return self.safe is not None or self.mock is not None
 
     def load(self) -> None:
-        """Serve the store an admin chose last, when it is still allowed; else the safest."""
+        """Serve the mode an admin chose last, when it can still be honoured; else the safest."""
         if not self.switchable():
             return
         with self.primary.context.db.session() as session:
             row = session.get(RuntimeSetting, ACTIVE_KEY)
-            chosen = row.value.get("store") if row is not None else None
-        recorded = chosen
+            value = dict(row.value) if row is not None else {}
+        recorded = value.get("store")
+        chosen = recorded if self._honoured(value) else None
         if not isinstance(chosen, str) or not self.allowed(chosen):
             chosen = next((store for store in SAFEST_FIRST if self.allowed(store)), None)
-        if recorded is not None and chosen != recorded:
-            # The chosen store is no longer allowed: normal mode after writes were turned off
-            # (or, before safe mode existed, "konimbo" meaning Konimbo without writes). The
-            # fallback is recorded, so turning writes on again never resumes normal mode by
+        if recorded is not None and (chosen != recorded or "safe" not in value):
+            # The choice is not honoured: its mode is gone, or it was made before safe mode
+            # existed (when "konimbo" meant Konimbo without writes, and before safe mode was
+            # there to choose). The fallback is recorded, so normal mode is never resumed by
             # itself: an admin chooses it again.
-            logger.warning(
-                "The chosen store is not allowed now; the screens serve a safer one",
-                extra={"event": {"store": chosen, "was": recorded}},
-            )
+            if chosen != recorded:
+                logger.warning(
+                    "The chosen mode cannot be honoured; the screens serve a safer one",
+                    extra={"event": {"store": chosen, "was": recorded}},
+                )
             if chosen is not None:
                 self._record(SYSTEM_ACTOR, chosen, "store.fallback")
         target = self.stack_for(chosen) if chosen else None
         with self._lock:
             self._active = target or self.primary
+
+    def _honoured(self, value: dict[str, object]) -> bool:
+        """A choice is honoured when it was made among the modes that run now.
+
+        One recorded before safe mode existed (no "safe" entry) is not: its "konimbo" meant
+        Konimbo without writes, and the mock store was chosen when safe mode was not there to
+        choose. Nor is one recorded without safe mode once safe mode runs: it starts in safe
+        mode, the default, until an admin chooses again.
+        """
+        if "safe" not in value:
+            return False
+        return not (self.safe is not None and value["safe"] is False)
 
     def switch(self, actor: Principal, store: Switchable) -> InfoView:
         """Make the screens serve ``store``. Open screens refetch everything at once."""
@@ -147,10 +164,8 @@ class Stores:
         if not self.switchable():
             raise ServiceError("store_switch_unavailable")
         target = self.stack_for(store)
-        if target is None:
+        if target is None or not self.allowed(store):
             raise ServiceError("store_unavailable")
-        if not self.allowed(store):
-            raise ServiceError("normal_mode_locked")
         self._record(actor.id, store, "store.switched")
         with self._lock:
             self._active = target
@@ -161,16 +176,17 @@ class Stores:
     def _record(self, actor: str, store: str, action: str) -> None:
         context = self.primary.context
         now = context.now()
+        # Whether safe mode was there to choose: a choice made without it gives way to safe
+        # mode once it runs (``_honoured``).
+        value = {"store": store, "safe": self.safe is not None}
         with context.db.session(write=True) as session:
             row = session.get(RuntimeSetting, ACTIVE_KEY, with_for_update=True)
             if row is None:
                 session.add(
-                    RuntimeSetting(
-                        key=ACTIVE_KEY, value={"store": store}, updated_at=now, updated_by=actor
-                    )
+                    RuntimeSetting(key=ACTIVE_KEY, value=value, updated_at=now, updated_by=actor)
                 )
             else:
-                row.value = {"store": store}
+                row.value = value
                 row.updated_at = now
                 row.updated_by = actor
             audit(session, action, actor=actor, now=now, store=store)
@@ -214,8 +230,6 @@ class Stores:
                 missing.append("TEVA_KONIMBO_TOKEN")
             elif store == "safe" and self.safe is None:
                 missing.append("TEVA_KONIMBO_SAFE_DATABASE")
-            if store == "konimbo" and not settings.konimbo_writes:
-                missing.append("TEVA_KONIMBO_WRITES")
         return StoreChoice(
             store=store,
             available=self.allowed(store),

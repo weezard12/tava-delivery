@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Give the production warehouse service (teva-delivery) its Konimbo API key, so that safe mode
-# (the real Konimbo, read only) runs next to the mock store, and allow or lock normal mode.
+# (the real Konimbo, read only) and normal mode run next to the mock store.
 #
 # Run it on the Docker server as a user that can run docker:
 #
-#     bash setup-konimbo-modes.sh                 # add the API key (asked, not shown); normal mode stays locked
-#     bash setup-konimbo-modes.sh --new-key       # replace the API key the service has
-#     bash setup-konimbo-modes.sh --allow-normal  # let an admin choose normal mode (Konimbo writes)
-#     bash setup-konimbo-modes.sh --lock-normal   # lock normal mode again
-#     bash setup-konimbo-modes.sh --check         # only check that safe mode imports
+#     bash setup-konimbo-modes.sh            # add the API key (asked, not shown)
+#     bash setup-konimbo-modes.sh --new-key  # replace the API key the service has
+#     bash setup-konimbo-modes.sh --check    # only check that safe mode imports
 #
 # What it does:
 #   1. Reads the service's current settings from its running container.
@@ -21,10 +19,9 @@
 #      the production environment and starts the deploy. Without it: tells you what to paste.
 #   5. Waits for the new service and for safe mode's first import.
 #
-# Normal mode writes to the real store. It stays locked (TEVA_KONIMBO_WRITES=false) until you
-# run this with --allow-normal, and even then the screens never choose it by themselves: an admin
-# chooses it on the warehouse settings screen, and every write asks the person first.
-# Running it again is safe. docs/operations.md ("The three Konimbo modes") has the same steps
+# The screens start in safe mode. Normal mode writes to the real store: the screens never choose
+# it by themselves, an admin chooses it on the warehouse settings screen, every screen warns
+# while it is on, and every write asks the person first. Running it again is safe. docs/operations.md ("The three Konimbo modes") has the same steps
 # by hand.
 set -euo pipefail
 
@@ -37,15 +34,12 @@ say() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 new_key=false
-writes=""
 check_only=false
 for arg in "$@"; do
   case $arg in
     --new-key) new_key=true ;;
-    --allow-normal) writes=true ;;
-    --lock-normal) writes=false ;;
     --check) check_only=true ;;
-    *) fail "Unknown option $arg. Options: --new-key, --allow-normal, --lock-normal, --check." ;;
+    *) fail "Unknown option $arg. Options: --new-key, --check." ;;
   esac
 done
 
@@ -138,7 +132,7 @@ Done. On the warehouse settings screen (admins only) choose the mode the screens
   - מצב בטוח (safe mode): the real Konimbo orders, read only. Status changes are kept in
     $SAFE_DB and never sent; nothing reaches Cargo or the label printer.
   - מצב רגיל (normal mode): writes to the real store, after the person confirms each one.
-    Locked until you run: bash $0 --allow-normal
+The screens start in safe mode.
 EOF
 }
 
@@ -171,8 +165,6 @@ echo "Read $(printf '%s\n' "$current" | grep -c .) settings."
 
 say "2. The Konimbo API key"
 token=$(setting TEVA_KONIMBO_TOKEN)
-had_token=false
-[[ -n $token ]] && had_token=true
 if [[ -z $token ]] || $new_key; then
   echo "Paste the Konimbo API key and press Enter (it is not shown)."
   read -rsp "Konimbo API key: " token || fail "No key given."
@@ -183,19 +175,6 @@ if [[ -z $token ]] || $new_key; then
   echo "Got a key of ${#token} characters."
 else
   echo "The service already has a key; keeping it (--new-key replaces it)."
-fi
-if [[ -z $writes ]]; then
-  # A new key never comes with writes allowed: normal mode is allowed only on purpose.
-  if $had_token && [[ $(setting TEVA_KONIMBO_WRITES) == true ]]; then
-    writes=true
-  else
-    writes=false
-  fi
-fi
-if [[ $writes == true ]]; then
-  echo "Normal mode: allowed (TEVA_KONIMBO_WRITES=true). An admin still has to choose it."
-else
-  echo "Normal mode: locked (TEVA_KONIMBO_WRITES=false). Nothing can write to the real store."
 fi
 
 say "3. Safe mode's database, $SAFE_DB"
@@ -215,10 +194,9 @@ env_file=$(mktemp)
 trap 'rm -f "$env_file"' EXIT
 {
   printf '%s\n' "$current" |
-    grep -v -e '^TEVA_KONIMBO_TOKEN=' -e '^TEVA_KONIMBO_WRITES=' -e '^TEVA_KONIMBO_SAFE_DATABASE=' |
+    grep -v -e '^TEVA_KONIMBO_TOKEN=' -e '^TEVA_KONIMBO_SAFE_DATABASE=' |
     grep -v '^$' || true
-  printf '%s\n' "TEVA_KONIMBO_TOKEN=$token" "TEVA_KONIMBO_WRITES=$writes" \
-    "TEVA_KONIMBO_SAFE_DATABASE=$SAFE_DB"
+  printf '%s\n' "TEVA_KONIMBO_TOKEN=$token" "TEVA_KONIMBO_SAFE_DATABASE=$SAFE_DB"
 } > "$env_file"
 if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
   before=$(started_at)

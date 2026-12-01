@@ -125,7 +125,7 @@ class Overview:
         ready = context.providers.store is not None
         name = "TEVA_KONIMBO_MOCK_TOKEN" if context.store_kind == "mock" else "TEVA_KONIMBO_TOKEN"
         # writes: whether a write reaches the store. Never in safe mode (kept in its database),
-        # in normal mode only with TEVA_KONIMBO_WRITES.
+        # in normal mode when it is one of the modes, or alone with TEVA_KONIMBO_WRITES.
         return Readiness(
             ready=ready, missing=[] if ready else [name], writes=not context.store_dry_run
         )
