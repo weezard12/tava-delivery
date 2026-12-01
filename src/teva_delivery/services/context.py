@@ -33,6 +33,10 @@ class Context:
     # Whether the screens serve this store now. Set by ``Stores``; the import of a store the
     # screens do not serve waits, so safe and normal mode never spend one token's budget twice.
     serving: Callable[[], bool] = lambda: True
+    # Whether this is normal mode next to the other modes, which an admin chooses on the
+    # settings screen: its writes then reach Konimbo without TEVA_KONIMBO_WRITES. Set by
+    # ``Stores``.
+    normal_mode: Callable[[], bool] = lambda: False
     runtime: RuntimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
@@ -62,9 +66,15 @@ class Context:
 
     @property
     def store_dry_run(self) -> bool:
-        """Konimbo writes are recorded but not sent: always in safe mode, and in normal mode
-        until TEVA_KONIMBO_WRITES. The demo and mock stores always take them."""
-        return self.read_only or (self.store_kind == "konimbo" and not self.settings.konimbo_writes)
+        """Konimbo writes are recorded but not sent: always in safe mode. Normal mode sends
+        them when an admin chose it among the modes; alone (no safe mode or mock store to
+        choose instead) only with TEVA_KONIMBO_WRITES. The demo and mock stores always take
+        them."""
+        if self.read_only:
+            return True
+        if self.store_kind != "konimbo":
+            return False
+        return not (self.settings.konimbo_writes or self.normal_mode())
 
     @property
     def confirms_store_writes(self) -> bool:

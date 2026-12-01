@@ -15,7 +15,7 @@ from teva_delivery.core.clock import ManualClock
 from teva_delivery.mock_konimbo.app import create_app as create_mock_app
 from teva_delivery.mock_konimbo.store import MockStore
 from teva_delivery.persistence.database import Database
-from teva_delivery.persistence.models import AuditEvent
+from teva_delivery.persistence.models import AuditEvent, RuntimeSetting
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.services.context import Providers
 
@@ -137,15 +137,11 @@ def choices(shown: dict[str, Any]) -> dict[str, tuple[bool, list[str]]]:
 def test_with_a_token_the_screens_start_in_safe_mode(client: TestClient) -> None:
     shown = info(client)
     assert (shown["mode"], shown["store"], shown["store_switch"]) == ("live", "safe", True)
-    # Safe mode never writes; normal mode is locked until the server allows writes.
+    # Safe mode never writes; normal mode, one choice away, would, with no server setting.
     assert shown["konimbo_safe"] == {"ready": True, "missing": [], "writes": False, "note": None}
-    assert shown["konimbo"]["writes"] is False
+    assert shown["konimbo"]["writes"] is True
     assert shown["konimbo_mock"] == {"ready": True, "missing": [], "writes": True, "note": None}
-    assert choices(shown) == {
-        "mock": (True, []),
-        "safe": (True, []),
-        "konimbo": (False, ["TEVA_KONIMBO_WRITES"]),
-    }
+    assert choices(shown) == {"mock": (True, []), "safe": (True, []), "konimbo": (True, [])}
     assert [item["store"] for item in shown["stores"] if item["active"]] == ["safe"]
     # Safe mode never reaches Cargo or the label printer, and asks nothing before writes.
     assert shown["cargo"]["note"] == shown["printer"]["note"] == "safe_store"
@@ -187,10 +183,13 @@ def test_an_admin_switches_every_screen_between_the_modes(client: TestClient) ->
     fresh = client.get("/api/v1/sync", headers={**headers(), "X-Teva-Store": "mock"})
     assert fresh.status_code == 200
 
-    # Normal mode stays locked: the server does not allow writes to Konimbo.
-    status, locked = switch(client, "konimbo")
-    assert (status, locked["code"]) == (409, "normal_mode_locked")
-    assert info(client)["store"] == "mock"
+    # Normal mode needs no server setting: every screen then warns, and each write asks.
+    status, switched = switch(client, "konimbo")
+    assert (status, switched["store"], switched["confirm_store_writes"]) == (200, "konimbo", True)
+    shown = info(client)
+    assert shown["konimbo"]["writes"] is True
+    assert shown["cargo"]["note"] is None
+    assert services_of(client.app) is stores.primary  # type: ignore[arg-type]
 
     assert switch(client, "safe")[1]["store"] == "safe"
     assert services_of(client.app) is stores.safe  # type: ignore[arg-type]
@@ -198,34 +197,80 @@ def test_an_admin_switches_every_screen_between_the_modes(client: TestClient) ->
         audited = session.query(AuditEvent).filter_by(action="store.switched").all()
     assert [(event.actor, event.details) for event in audited] == [
         ("manager", {"store": "mock"}),
+        ("manager", {"store": "konimbo"}),
         ("manager", {"store": "safe"}),
     ]
 
 
-def test_normal_mode_needs_writes_allowed_on_the_server(setup: Setup) -> None:
-    with TestClient(setup.app(writes=True)) as client:
-        # Never chosen by itself: the screens start in safe mode.
+def test_normal_mode_is_chosen_on_the_screen_and_never_by_itself(setup: Setup) -> None:
+    with TestClient(setup.app()) as client:
+        # The screens start in safe mode; normal mode is one admin's choice away.
         assert info(client)["store"] == "safe"
-        assert choices(info(client))["konimbo"] == (True, [])
-        status, switched = switch(client, "konimbo")
-        assert (status, switched["store"]) == (200, "konimbo")
+        assert switch(client, "konimbo")[0] == 200
+    # A restart keeps the choice an admin made among the modes.
+    with TestClient(setup.app()) as client:
         shown = info(client)
-        assert shown["confirm_store_writes"] is True
-        assert shown["konimbo"]["writes"] is True
-        assert shown["cargo"]["note"] is None
-    # Writes turned off on the server: the next start leaves normal mode for safe mode.
-    with TestClient(setup.app(writes=False)) as client:
+        assert (shown["store"], shown["confirm_store_writes"]) == ("konimbo", True)
+
+
+def test_a_choice_made_before_safe_mode_existed_gives_way_to_safe_mode(setup: Setup) -> None:
+    with TestClient(setup.app()):
+        pass
+    # Before safe mode, "konimbo" meant Konimbo without writes: it must not become normal mode.
+    primary = setup.databases[0]
+    with primary.session(write=True) as session:
+        session.add(
+            RuntimeSetting(
+                key="active_store",
+                value={"store": "konimbo"},
+                updated_at=setup.clock(),
+                updated_by="manager",
+            )
+        )
+    with TestClient(setup.app()) as client:
         assert info(client)["store"] == "safe"
-    # Allowing writes again does not resume normal mode: an admin chooses it again.
-    with TestClient(setup.app(writes=True)) as client:
-        assert info(client)["store"] == "safe"
-    with setup.databases[0].session() as session:
+    with primary.session() as session:
         fallback = session.query(AuditEvent).filter_by(action="store.fallback").one()
+        row = session.get(RuntimeSetting, "active_store")
+        assert row is not None and row.value == {"store": "safe", "safe": True}
     assert (fallback.actor, fallback.details) == ("system", {"store": "safe"})
+    # The mock store chosen while there was no API key gives way to safe mode once there is one.
+    with TestClient(setup.app(konimbo=False)) as client:
+        assert switch(client, "mock")[0] == 200
+    with TestClient(setup.app()) as client:
+        assert info(client)["store"] == "safe"
+
+
+def test_normal_mode_alone_writes_only_with_the_server_setting(
+    setup: Setup, tmp_path: Path, clock: ManualClock
+) -> None:
+    # Safe mode's database is missing (PostgreSQL at "db") and there is no mock store, so normal
+    # mode runs alone: nobody chose it, so its writes are test mode until TEVA_KONIMBO_WRITES.
+    for writes in (False, True):
+        settings = live_settings(
+            tmp_path,
+            konimbo_token=KONIMBO_TOKEN,
+            konimbo_writes=writes,
+            konimbo_mock_url=None,
+            konimbo_mock_token="",
+        )
+        app = create_app(
+            settings,
+            providers=Providers(store=setup.client(setup.konimbo, KONIMBO_TOKEN)),
+            database=setup.database(f"konimbo-{writes}.sqlite3"),
+            clock=clock,
+            auth_transport=httpx.MockTransport(auth_service),
+            start_worker=False,
+        )
+        with TestClient(app) as client:
+            shown = info(client)
+            assert (shown["store"], shown["store_switch"]) == ("konimbo", False)
+            assert shown["konimbo"]["writes"] is writes
+            assert shown["confirm_store_writes"] is writes
 
 
 def test_in_normal_mode_a_write_waits_for_the_person_to_confirm_it(setup: Setup) -> None:
-    app = setup.app(writes=True, konimbo_status_preparing="בהכנה במחסן")
+    app = setup.app(konimbo_status_preparing="בהכנה במחסן")
     with TestClient(app) as client:
         assert switch(client, "konimbo")[0] == 200
         stores = stores_of(app)
@@ -271,7 +316,7 @@ def test_without_a_konimbo_token_the_screens_serve_the_mock_store(setup: Setup) 
         assert choices(shown) == {
             "mock": (True, []),
             "safe": (False, ["TEVA_KONIMBO_TOKEN"]),
-            "konimbo": (False, ["TEVA_KONIMBO_TOKEN", "TEVA_KONIMBO_WRITES"]),
+            "konimbo": (False, ["TEVA_KONIMBO_TOKEN"]),
         }
         status, refused = switch(client, "safe")
         assert (status, refused["code"]) == (409, "store_unavailable")
