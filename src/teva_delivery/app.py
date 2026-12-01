@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__
 from .api import health
@@ -16,7 +17,12 @@ from .core.clock import Clock, utc_now
 from .core.config import Settings
 from .core.logging import configure_logging
 from .persistence.database import Database
-from .providers.factory import build_mock_providers, build_providers, close_providers
+from .providers.factory import (
+    build_mock_providers,
+    build_providers,
+    build_safe_providers,
+    close_providers,
+)
 from .providers.workspace_auth import auth_client
 from .services.container import Services, build_services
 from .services.context import Context, Providers
@@ -33,16 +39,19 @@ def create_app(
     database: Database | None = None,
     mock_providers: Providers | None = None,
     mock_database: Database | None = None,
+    safe_providers: Providers | None = None,
+    safe_database: Database | None = None,
     clock: Clock = utc_now,
     auth_transport: httpx.AsyncBaseTransport | None = None,
     start_worker: bool | None = None,
 ) -> FastAPI:
     """Wire settings, the databases, providers and services into the app.
 
-    With ``TEVA_KONIMBO_MOCK_URL`` set (live mode), the mock Konimbo store runs next to
-    Konimbo with a database, providers, services and worker of its own (``services/stores.py``).
-    Tests pass their own providers, databases, a manual clock and a mock transport for the
-    workspace auth service, and usually run the worker by hand instead of in its thread.
+    In live mode, with ``TEVA_KONIMBO_TOKEN`` safe mode runs next to normal mode, and with
+    ``TEVA_KONIMBO_MOCK_URL`` the mock Konimbo store does, each with a database, providers,
+    services and worker of its own (``services/stores.py``). Tests pass their own providers,
+    databases, a manual clock and a mock transport for the workspace auth service, and usually
+    run the worker by hand instead of in its thread.
     """
     config = settings or Settings()
     configure_logging(config.log_level, config.log_format)
@@ -63,13 +72,42 @@ def create_app(
             store="mock",
         )
         mock = build_services(mock_context)
-    stores = Stores(build_services(context), mock, bus)
+    safe: Services | None = None
+    if config.konimbo_safe_configured:
+        safe_context = Context(
+            settings=config,
+            db=safe_database or Database(config.database_url_for("safe")),
+            providers=safe_providers or build_safe_providers(config, context.providers),
+            clock=clock,
+            events=bus.for_store("safe"),
+            store="safe",
+        )
+        safe = build_services(safe_context)
+    stores = Stores(build_services(context), mock, bus, safe=safe)
+    # Each store's own (closed at the end): built here rather than passed in by a test.
+    own_mock = mock is not None and mock_database is None
+    own_safe = safe is not None and safe_database is None
     run_worker = config.worker_enabled if start_worker is None else start_worker
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        for stack in stores.all():
-            stack.context.db.migrate()
+        stores.primary.context.db.migrate()
+        for stack in [stack for stack in stores.all() if stack is not stores.primary]:
+            try:
+                stack.context.db.migrate()
+            except (SQLAlchemyError, OSError) as error:
+                # Its database is missing or unreachable: the other stores still start. The
+                # error's text may name hosts or users, so only its type is logged.
+                logger.error(
+                    "A store's database could not be prepared",
+                    extra={
+                        "event": {
+                            "store": stack.context.store_kind,
+                            "error": type(error).__name__,
+                        }
+                    },
+                )
+                stores.drop(stack, "database_unavailable")
         try:
             for stack in stores.all():
                 refuse_another_store(stack)
@@ -90,13 +128,17 @@ def create_app(
                 stack.worker.stop()
             if own_providers:
                 close_providers(context.providers)
+            # Only these stores' store clients are their own; speech and AI are the primary's.
             if mock is not None and mock_providers is None:
-                # Only the mock's store client is its own; speech and AI are the primary's.
                 close_providers(Providers(store=mock.context.providers.store))
+            if safe is not None and safe_providers is None:
+                close_providers(Providers(store=safe.context.providers.store))
             if database is None:
                 db.dispose()
-            if mock is not None and mock_database is None:
+            if mock is not None and own_mock:
                 mock.context.db.dispose()
+            if safe is not None and own_safe:
+                safe.context.db.dispose()
 
     app = FastAPI(
         title="Teva Delivery",
@@ -128,7 +170,8 @@ def refuse_another_store(services: Services) -> None:
     """Do not start on a database whose orders came from another store.
 
     Order numbers of the demo store, the mock store and Konimbo can be the same: a pending
-    status write for a test order would reach the real order with that number.
+    status write for a test order would reach the real order with that number. Safe mode's
+    orders are real, but their packing was a test, and must never look like normal mode's.
     """
     recorded = services.sync.store_conflict()
     if recorded is None:

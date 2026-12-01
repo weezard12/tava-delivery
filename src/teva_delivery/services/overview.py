@@ -60,7 +60,8 @@ class Overview:
         config = context.config()
         demo = context.demo
 
-        mock = context.store_kind == "mock"
+        # The mock store and safe mode never reach Cargo or the label printer.
+        test_store = context.store_kind in ("mock", "safe")
         cargo_missing: list[str] = []
         if providers.carrier is None:
             cargo_missing.append("TEVA_CARGO_TOKEN")
@@ -74,22 +75,23 @@ class Overview:
             printer_missing.append("TEVA_PRINTER_URL")
         if not config.label_printer_id:
             printer_missing.append("label_printer_id")
-        unused = Readiness(ready=False, missing=[], note="mock_store")
+        unused = Readiness(ready=False, missing=[], note=f"{context.store_kind}_store")
         return InfoView(
             mode=settings.mode,
             version=__version__,
             timezone=settings.timezone,
             store=context.store_kind,
             konimbo=self.store_readiness(),
+            confirm_store_writes=context.confirms_store_writes and not context.store_dry_run,
             cargo=unused
-            if mock
+            if test_store
             else Readiness(
                 ready=not cargo_missing,
                 missing=cargo_missing,
                 writes=context.can_create_shipments,
             ),
             printer=unused
-            if mock
+            if test_store
             else Readiness(ready=context.can_print_labels, missing=printer_missing),
             speech=Readiness(
                 ready=providers.transcriber is not None,
@@ -122,6 +124,8 @@ class Overview:
         context = self.context
         ready = context.providers.store is not None
         name = "TEVA_KONIMBO_MOCK_TOKEN" if context.store_kind == "mock" else "TEVA_KONIMBO_TOKEN"
+        # writes: whether a write reaches the store. Never in safe mode (kept in its database),
+        # in normal mode only with TEVA_KONIMBO_WRITES.
         return Readiness(
             ready=ready, missing=[] if ready else [name], writes=not context.store_dry_run
         )

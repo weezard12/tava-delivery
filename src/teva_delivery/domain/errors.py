@@ -5,6 +5,7 @@ voice commands, hears. Messages never contain customer details, tokens or provid
 """
 
 from collections.abc import Mapping
+from typing import Any
 
 MESSAGES: dict[str, tuple[int, str]] = {
     # Sign-in.
@@ -118,6 +119,7 @@ MESSAGES: dict[str, tuple[int, str]] = {
     "konimbo_order_not_found": (404, "ההזמנה לא נמצאה בקונימבו."),
     "konimbo_unverified": (502, "קונימבו לא אישרה שהעדכון נשמר."),
     "konimbo_writes_disabled": (409, "עדכונים לקונימבו כבויים במצב בדיקה."),
+    "konimbo_read_only": (409, "מצב בטוח: אסור לכתוב לקונימבו, והעדכון לא נשלח."),
     "konimbo_status_unknown": (
         409,
         "קונימבו רשמה את העדכון אבל מצב ההזמנה לא השתנה. בדקו ששם המצב בהגדרות זהה לשם בקונימבו.",
@@ -134,6 +136,16 @@ MESSAGES: dict[str, tuple[int, str]] = {
     "settings_invalid": (422, "ההגדרות לא נשמרו."),
     "store_switch_unavailable": (409, "קונימבו המדומה לא מוגדר בשירות, אז אין למה לעבור."),
     "store_switched": (409, "המחסן עבר לחנות אחרת. המסך מתעדכן, נסו שוב."),
+    "store_unavailable": (409, "אי אפשר לעבור למצב הזה: הוא לא מוגדר בשירות."),
+    "normal_mode_locked": (
+        409,
+        "מצב רגיל נעול בשרת. כדי לכתוב לקונימבו צריך להגדיר TEVA_KONIMBO_WRITES=true "
+        "ולפרוס את השירות מחדש.",
+    ),
+    "store_write_unconfirmed": (
+        409,
+        "הפעולה תשנה את החנות האמיתית. צריך לאשר אותה לפני שהיא נשלחת.",
+    ),
     # Jobs.
     "job_not_found": (404, "המשימה לא נמצאה."),
     "job_not_retryable": (409, "אי אפשר לנסות שוב את המשימה הזו."),
@@ -168,12 +180,15 @@ class ServiceError(Exception):
         status: int | None = None,
         message: str | None = None,
         headers: Mapping[str, str] | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         default_status, default_message = MESSAGES.get(code, MESSAGES["internal_error"])
         self.code = code
         self.status = status or default_status
         self.message = message or default_message
         self.headers = dict(headers or {})
+        # More fields of the answer, next to code and detail (never customer details).
+        self.extra = dict(extra or {})
         super().__init__(code)
 
 

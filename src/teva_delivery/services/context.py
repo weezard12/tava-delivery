@@ -1,5 +1,6 @@
 """The shared pieces every service uses: settings, the database, the clock and the providers."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -29,6 +30,9 @@ class Context:
     clock: Clock = utc_now
     # The store whose orders this context's database holds; by default the mode's own store.
     store: StoreKind | None = None
+    # Whether the screens serve this store now. Set by ``Stores``; the import of a store the
+    # screens do not serve waits, so safe and normal mode never spend one token's budget twice.
+    serving: Callable[[], bool] = lambda: True
     runtime: RuntimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
@@ -52,9 +56,21 @@ class Context:
         return self.settings.mode == "demo"
 
     @property
+    def read_only(self) -> bool:
+        """Safe mode: the real Konimbo, which this context must never write to."""
+        return self.store_kind == "safe"
+
+    @property
     def store_dry_run(self) -> bool:
-        """Konimbo writes are recorded but not sent. The demo and mock stores always take them."""
-        return self.store_kind == "konimbo" and not self.settings.konimbo_writes
+        """Konimbo writes are recorded but not sent: always in safe mode, and in normal mode
+        until TEVA_KONIMBO_WRITES. The demo and mock stores always take them."""
+        return self.read_only or (self.store_kind == "konimbo" and not self.settings.konimbo_writes)
+
+    @property
+    def confirms_store_writes(self) -> bool:
+        """Normal mode: a person's request that would write to Konimbo or Cargo is refused
+        until it is sent again confirmed (``services/confirmation.py``)."""
+        return self.store_kind == "konimbo" and not self.demo
 
     @property
     def can_create_shipments(self) -> bool:

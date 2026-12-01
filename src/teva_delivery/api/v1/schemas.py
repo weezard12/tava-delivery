@@ -75,6 +75,7 @@ class SettingsBody(Body):
 
 
 class StoreBody(Body):
-    """The store every screen serves: Konimbo itself or the mock Konimbo store."""
+    """The mode every screen serves: the mock Konimbo store, safe mode (the real Konimbo, read
+    only) or normal mode ("konimbo": the real Konimbo with writes, each confirmed first)."""
 
-    store: Literal["konimbo", "mock"]
+    store: Literal["mock", "safe", "konimbo"]

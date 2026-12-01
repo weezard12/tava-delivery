@@ -25,7 +25,16 @@ from ..domain.errors import ProviderError, ServiceError
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
 from ..persistence.models import Fulfillment, PrintJob
-from .completion import Completion, latest_shipment, prints_for, usable_shipment
+from .completion import (
+    PURPOSE_PICKUP,
+    Completion,
+    jobs_with,
+    latest_shipment,
+    prints_for,
+    store_effect,
+    usable_shipment,
+)
+from .confirmation import follow_up, require
 from .context import Context
 from .presenter import Presenter
 from .records import audit, changed, get_fulfillment, held_by_other, present
@@ -101,6 +110,7 @@ class Printing:
                     raise ServiceError("print_outcome_unknown")
                 if mode is PrintMode.AUTO and prints:
                     raise ServiceError("already_printed")
+            self._confirm_completion(session, fulfillment)
             now = context.now()
             job = PrintJob(
                 fulfillment_id=fulfillment.id,
@@ -149,6 +159,25 @@ class Printing:
             warning=warning,
         )
 
+    def _confirm_completion(self, session: Session, fulfillment: Fulfillment) -> None:
+        """Normal mode: when this label is what the order waits for, printing it finishes the
+        order in Konimbo, so the person confirms that before anything is printed."""
+        config = self.context.config()
+        if (
+            fulfillment.state != FulfillmentState.PACKED
+            or not self.completion.label_required(fulfillment, config)
+            or jobs_with(session, fulfillment.id, PURPOSE_PICKUP)
+        ):
+            return
+        require(
+            session,
+            self.context,
+            [
+                store_effect(PURPOSE_PICKUP, order.id, config.status_awaiting_pickup)
+                for order in fulfillment.orders
+            ],
+        )
+
     def _check_state(self, state: str, locked: bool) -> None:
         if state in (FulfillmentState.CANCELLED, FulfillmentState.REVIEW):
             raise ServiceError("invalid_state")
@@ -166,7 +195,8 @@ class Printing:
         warning: str | None = None,
     ) -> ActionResult:
         context = self.context
-        with context.db.session(write=True) as session:
+        # The label went to the printer (or did not): what follows was confirmed before it.
+        with follow_up(), context.db.session(write=True) as session:
             job = session.get(PrintJob, job_id, with_for_update=True)
             job = present(job)
             fulfillment = get_fulfillment(session, job.fulfillment_id, lock=True)

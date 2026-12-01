@@ -40,6 +40,7 @@ from ..domain.ports import (
     ProposedAction,
 )
 from ..persistence.models import Fulfillment, ProductAlias, Utterance
+from .confirmation import StoreWriteUnconfirmed
 from .context import Context
 from .packing import ActionInput
 from .presenter import Presenter, active_lines, item_key
@@ -59,9 +60,12 @@ AI_ACTIONS = frozenset(
 )
 NOT_HEARD = "לא שמעתי טוב. אפשר לחזור על זה?"
 
+# confirm: normal mode refused a command that writes to the real store until a person
+# confirms it on the screen; its result carries what it would write and the request to resend.
 type Outcome = Literal[
-    "executed", "ignored", "clarify", "failed", "duplicate", "low_confidence", "help"
+    "executed", "ignored", "clarify", "failed", "duplicate", "low_confidence", "help", "confirm"
 ]
+CONFIRM_ON_SCREEN = "הפעולה תשנה את החנות בקונימבו. אשרו אותה במסך."
 
 
 class Voice:
@@ -263,6 +267,7 @@ class Voice:
         current = fulfillment_id
         navigated_to = None
         clarified = False
+        confirming = False
         for index, command in enumerate(commands):
             if command.candidates and command.target_id is None:
                 question = self._question(current, command)
@@ -315,6 +320,24 @@ class Voice:
             )
             try:
                 result = self.work.act(actor, current or 0, request, credentials=credentials)
+            except StoreWriteUnconfirmed as error:
+                # Nothing was done. The screen asks the person, then sends this action itself.
+                results.append(
+                    ActionResult(
+                        ok=False,
+                        action=command.action,
+                        code=error.code,
+                        message=error.message,
+                        speech=CONFIRM_ON_SCREEN,
+                        data={
+                            "effects": [effect.model_dump() for effect in error.effects],
+                            "fulfillment_id": current,
+                            "request": resend(request),
+                        },
+                    )
+                )
+                confirming = True
+                break
             except ServiceError as error:
                 result = ActionResult(
                     ok=False,
@@ -327,8 +350,10 @@ class Voice:
             if result.ok and result.navigated_to is not None:
                 current = result.navigated_to
                 navigated_to = result.navigated_to
-        if clarified:
-            outcome: Outcome = "clarify"
+        if confirming:
+            outcome: Outcome = "confirm"
+        elif clarified:
+            outcome = "clarify"
         elif any(result.ok for result in results):
             outcome = "executed"
             if fulfillment_id is not None and current == fulfillment_id:
@@ -480,3 +505,19 @@ def replace_fulfillment(result: VoiceResult) -> VoiceResult:
     for item in copy.results:
         item.fulfillment = None
     return copy
+
+
+def resend(request: ActionInput) -> dict[str, object]:
+    """The action as a screen sends it to ``/fulfillments/{id}/actions`` once confirmed."""
+    fields: dict[str, object] = {
+        "action": request.action.value,
+        "line_id": request.line_id,
+        "note_id": request.note_id,
+        "quantity": request.quantity,
+        "reason": request.reason,
+        "print_mode": request.print_mode.value if request.print_mode else None,
+    }
+    body = {key: value for key, value in fields.items() if value is not None}
+    if request.everything:
+        body["everything"] = True
+    return body

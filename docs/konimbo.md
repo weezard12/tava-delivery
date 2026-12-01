@@ -72,10 +72,56 @@ Konimbo allows 100 requests per 10 minutes per token. The client keeps its own s
 for the rest of the window on a 429. Product pictures are fetched only while at least 10
 requests are left. The import status on the screen shows the requests left.
 
-## Test mode
+## The three modes
 
-Until `TEVA_KONIMBO_WRITES=true`, live mode reads Konimbo but writes nothing: each status
-or note job is recorded as *test mode* and finished without a request, and the screen says so.
+In live mode the warehouse screens serve one of three modes, chosen by an admin on the settings
+screen (`PUT /api/v1/store` with `{"store": "mock"}`, `"safe"` or `"konimbo"`). Each runs with
+a database, a Konimbo client, services and a worker of its own (`services/stores.py`), so their
+orders, jobs and warehouse settings never meet.
+
+| Mode | Reads | Writes to the store | Cargo and labels | Database |
+| --- | --- | --- | --- | --- |
+| Mock store, `mock` (קונימבו מדומה) | the mock store's invented orders; no API key | to the mock store | never | `TEVA_KONIMBO_MOCK_DATABASE` (`delivery_mock`) |
+| Safe mode, `safe` (מצב בטוח) | the real store, read only | never: kept in its own database | never | `TEVA_KONIMBO_SAFE_DATABASE` (`delivery_safe`) |
+| Normal mode, `konimbo` (מצב רגיל) | the real store | after the person confirms each one | yes | `TEVA_POSTGRES_DATABASE` |
+
+- **Mock store.** Runs when `TEVA_KONIMBO_MOCK_URL` is set (below).
+- **Safe mode.** Runs when `TEVA_KONIMBO_TOKEN` is set. Its client is read only twice over: its
+  transport refuses every method but `GET` and `HEAD` before a request leaves the process
+  (`konimbo_read_only`), and its status write refuses at once. Each status or note job is
+  recorded as *test mode* and finished without a request. A status change is then shown on the
+  order in safe mode's database, and kept across imports until Konimbo itself gives the order a
+  newer status. Safe mode has no Cargo client and no label printer: a label fetched for a real
+  order would be printed for a test. It shares the API key's request budget with normal mode.
+- **Normal mode.** Can be chosen only when the server allows Konimbo writes
+  (`TEVA_KONIMBO_WRITES=true`), so no button alone can make the service write. A request that
+  would write to Konimbo or create a Cargo shipment is refused with `409
+  store_write_unconfirmed` and the list of what it would change (`effects`), and nothing of it
+  is kept. The screen shows the list and, once the person confirms, sends the same request
+  again with the header `X-Teva-Confirm-Store: yes`. This covers starting an order (the
+  preparing status), finishing it (the transmit status, awaiting pickup), a print that finishes
+  an order, the retry of a write and a shipment the service creates in Cargo. A voice command
+  that would write answers with the outcome `confirm`, and the screen asks. Work the service
+  does by itself does not ask again: the follow-up jobs of a confirmed action, and an order
+  left unfinished for 30 minutes with items missing.
+
+**Choosing.** With no choice recorded, the screens serve the safest mode that runs: safe mode,
+then the mock store, never normal mode while another one runs. The choice is kept in normal
+mode's database, the switch is audited, and every open screen refetches at once. When the chosen mode is no longer allowed
+(writes were turned off), the screens fall back to the safest one and record it, so turning
+writes on again never resumes normal mode by itself. A mode whose database is missing or
+unreachable is left out and shown as unavailable (`database_unavailable`); the others start.
+Every worker keeps running, so a job of another mode still finishes against its own store, but
+only the mode on the screens imports: safe and normal mode share one API key, whose request
+budget must not be spent twice. Each mode keeps its own warehouse settings, so the status
+names chosen in safe mode are chosen again in normal mode. `GET /api/v1/info` answers `store`
+(the mode served now), `stores` (each mode, whether it can be chosen and the settings it
+lacks), each mode's readiness (`konimbo`, `konimbo_safe`, `konimbo_mock`) and
+`confirm_store_writes`. Every warehouse screen says which mode it serves.
+
+Without the mock store and safe mode (no `TEVA_KONIMBO_TOKEN`, no `TEVA_KONIMBO_MOCK_URL`),
+there is nothing to switch, and with a token but `TEVA_KONIMBO_WRITES` off every write is
+recorded as test mode.
 
 ## The mock store
 
@@ -83,20 +129,9 @@ or note job is recorded as *test mode* and finished without a request, and the s
 nothing else, with invented orders kept in a JSON file. In live mode the service runs it next
 to Konimbo (`TEVA_KONIMBO_MOCK_URL`), end to end through the real Konimbo client: the import
 with its paging and rate headers, the status writes, their read-back, and the shipment number.
-No real order is read or written.
-
-**Next to Konimbo, never mixed.** The mock store has its own database
-(`TEVA_KONIMBO_MOCK_DATABASE`, default `delivery_mock`), its own Konimbo client, services and
-worker (`services/stores.py`), and its writes are always on. It never reaches Cargo or the
+No real order is read or written. Its writes are always on, and it never reaches Cargo or the
 label printer: its shipment numbers are invented, and a label fetched for one would be a real
-customer's. The screens serve one store at a time. An admin switches them on the settings
-screen (`PUT /api/v1/store` with `{"store": "konimbo"}` or `{"store": "mock"}`); the choice is
-kept in Konimbo's database, the switch is audited, and every open screen refetches at once.
-With no choice recorded, the screens serve Konimbo when `TEVA_KONIMBO_TOKEN` is set, otherwise
-the mock store. Both workers keep running, so a job of the other store still finishes against
-its own store. `GET /api/v1/info` answers `store` (the one served now), `konimbo` and
-`konimbo_mock` (each store's readiness) and `store_switch`; every warehouse screen shows which
-store it serves.
+customer's.
 
 - **Orders.** It starts with the demo orders (20001 and up) and adds invented ones from 30001
   (`add`): customers with `example.com` addresses and `05x-00001xx` phones, the demo products,
@@ -128,7 +163,9 @@ deployment runs it.
 
 **One store per database.** Order numbers of the demo store, the mock store and Konimbo can be
 the same, and a status waiting for a test order would reach the real order with that number.
-So the first import records which store the database belongs to (`demo`, `mock` or
-`konimbo`), and the service refuses to import from or start against another one. The mock
-store's database must differ from Konimbo's (`TEVA_KONIMBO_MOCK_DATABASE` and
-`TEVA_POSTGRES_DATABASE`); with SQLite it is `delivery-mock.sqlite3`.
+So the first import records which store the database belongs to (`demo`, `mock`, `safe` or
+`konimbo`), and the service refuses to import from or start against another one. Safe mode's
+orders are real, but what was packed in it was a test, so it never shares normal mode's
+database either. The three databases must differ (`TEVA_KONIMBO_MOCK_DATABASE`,
+`TEVA_KONIMBO_SAFE_DATABASE` and `TEVA_POSTGRES_DATABASE`); with SQLite they are
+`delivery-mock.sqlite3` and `delivery-safe.sqlite3` next to `delivery.sqlite3`.

@@ -31,6 +31,7 @@ from ..domain.enums import (
 from ..domain.errors import message_for
 from ..domain.identity import SYSTEM_ACTOR
 from ..persistence.models import Fulfillment, Job, Order, PrintJob, Shipment
+from .confirmation import StoreEffect, require
 from .context import Context
 from .records import audit, changed, enqueue, jobs_for, move
 from .views import StepView
@@ -81,6 +82,20 @@ def primary_order(fulfillment: Fulfillment) -> Order:
     )
 
 
+def store_effect(purpose: str | None, order_id: str, title: str) -> StoreEffect:
+    """What a Konimbo write will do, as the confirmation in normal mode says it."""
+    order = f"הזמנה {order_id}"
+    text = {
+        PURPOSE_PREPARING: f'{order} תעבור בקונימבו לסטטוס "{title}" (התחלת אריזה).',
+        PURPOSE_TRANSMIT: (f'{order} תעבור בקונימבו לסטטוס "{title}", וקונימבו ישלח אותה ל-Cargo.'),
+        PURPOSE_PICKUP: f'{order} תעבור בקונימבו לסטטוס "{title}".',
+        PURPOSE_INVENTORY: f'{order} תעבור בקונימבו לסטטוס "{title}", עם רשימת החסרים.',
+        PURPOSE_RESTORE: f'{order} תחזור בקונימבו לסטטוס "{title}".',
+        PURPOSE_NOTE: f"תיכתב הערה בהיסטוריה של {order} בקונימבו.",
+    }.get(purpose or "", f'{order} תעודכן בקונימבו ("{title}").')
+    return StoreEffect(target="konimbo", order_id=order_id, text=text)
+
+
 def store_job(
     session: Session,
     context: Context,
@@ -94,6 +109,10 @@ def store_job(
     kind: JobKind = JobKind.KONIMBO_STATUS,
     delay: float = 0,
 ) -> Job:
+    """Record a Konimbo write. In normal mode a person must have confirmed it."""
+    dry_run = context.store_dry_run
+    if not dry_run and find_job(session, key) is None:
+        require(session, context, [store_effect(purpose, order_id, title)])
     marker = marker_for(key)
     return enqueue(
         session,
@@ -113,8 +132,12 @@ def store_job(
         fulfillment_id=fulfillment.id,
         order_id=order_id,
         delay=delay,
-        dry_run=context.store_dry_run,
+        dry_run=dry_run,
     )
+
+
+def find_job(session: Session, key: str) -> Job | None:
+    return session.scalars(select(Job).where(Job.idempotency_key == key)).one_or_none()
 
 
 def jobs_with(session: Session, fulfillment_id: int, purpose: str) -> list[Job]:
@@ -376,7 +399,9 @@ class Completion:
                 state="done",
                 dry_run=dry,
                 message=(
-                    "מצב בדיקה: העדכון לקונימבו נרשם ולא נשלח"
+                    "מצב בטוח: העדכון נשמר במסד הבדיקה ולא נשלח לקונימבו"
+                    if dry and self.context.read_only
+                    else "מצב בדיקה: העדכון לקונימבו נרשם ולא נשלח"
                     if dry
                     else f"עודכן בקונימבו ל{config.status_awaiting_pickup}"
                 ),

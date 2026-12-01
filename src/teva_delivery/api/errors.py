@@ -7,6 +7,8 @@ with internal details.
 """
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -18,9 +20,15 @@ from ..domain.errors import ServiceError, message_for
 logger = logging.getLogger("teva_delivery.errors")
 
 
-def problem(code: str, status: int, message: str | None = None, **headers: str) -> JSONResponse:
+def problem(
+    code: str,
+    status: int,
+    message: str | None = None,
+    extra: Mapping[str, Any] | None = None,
+    **headers: str,
+) -> JSONResponse:
     return JSONResponse(
-        {"code": code, "detail": message or message_for(code)},
+        {**(extra or {}), "code": code, "detail": message or message_for(code)},
         status_code=status,
         headers=headers or None,
     )
@@ -29,7 +37,7 @@ def problem(code: str, status: int, message: str | None = None, **headers: str) 
 async def service_error(request: Request, error: Exception) -> JSONResponse:
     if not isinstance(error, ServiceError):  # pragma: no cover - registered for ServiceError
         raise error
-    return problem(error.code, error.status, error.message, **error.headers)
+    return problem(error.code, error.status, error.message, error.extra, **error.headers)
 
 
 async def invalid_request(request: Request, error: Exception) -> JSONResponse:

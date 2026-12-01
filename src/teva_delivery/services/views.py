@@ -223,7 +223,7 @@ class VoiceResult(BaseModel):
     utterance_id: str
     transcript: str
     outcome: Literal[
-        "executed", "ignored", "clarify", "failed", "duplicate", "low_confidence", "help"
+        "executed", "ignored", "clarify", "failed", "duplicate", "low_confidence", "help", "confirm"
     ]
     speech: str
     interpreter: Literal["rules", "ai", "none"]
@@ -286,8 +286,21 @@ class Readiness(BaseModel):
     ready: bool
     missing: list[str]
     writes: bool | None = None
-    # Why a service is not in use, when nothing is missing: "mock_store" (the mock Konimbo
-    # store never reaches Cargo or the label printer).
+    # Why a service is not in use, when nothing is missing: "mock_store" or "safe_store" (the
+    # mock store and safe mode never reach Cargo or the label printer), or why a store did not
+    # start: "database_unavailable".
+    note: str | None = None
+
+
+class StoreChoice(BaseModel):
+    """One of the modes an admin chooses between on the settings screen."""
+
+    store: Literal["mock", "safe", "konimbo"]
+    # Whether it can be chosen now; if not, the settings the server lacks for it.
+    available: bool
+    active: bool
+    missing: list[str]
+    # Why it is not running although configured: "database_unavailable".
     note: str | None = None
 
 
@@ -295,14 +308,19 @@ class InfoView(BaseModel):
     mode: Literal["demo", "live"]
     version: str
     timezone: str
-    # The store the screens serve now: the demo store, Konimbo, or the mock Konimbo store
-    # (teva_delivery.mock_konimbo, invented orders only).
-    store: Literal["demo", "konimbo", "mock"] = "konimbo"
-    # Konimbo (or the demo store), and the mock store when the service runs one next to it.
+    # The store the screens serve now: the demo store, or one of the three modes of live mode:
+    # the mock Konimbo store (invented orders), safe mode (the real Konimbo, read only) or
+    # normal mode, "konimbo" (the real Konimbo with writes, each confirmed first).
+    store: Literal["demo", "konimbo", "safe", "mock"] = "konimbo"
+    # Konimbo (normal mode, or the demo store), safe mode and the mock store, when they run.
     konimbo: Readiness
+    konimbo_safe: Readiness | None = None
     konimbo_mock: Readiness | None = None
-    # An admin can switch the screens between Konimbo and the mock store.
+    # An admin can switch the screens between the modes in ``stores``.
     store_switch: bool = False
+    stores: list[StoreChoice] = Field(default_factory=list)
+    # The store served now asks a person before each write (normal mode).
+    confirm_store_writes: bool = False
     cargo: Readiness
     printer: Readiness
     speech: Readiness

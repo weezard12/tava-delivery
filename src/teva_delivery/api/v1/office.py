@@ -27,7 +27,8 @@ def info(stores: StoresDep, actor: Actor) -> InfoView:
 
 @router.put("/store")
 def switch_store(stores: StoresDep, actor: Admin, body: StoreBody) -> InfoView:
-    """Serve Konimbo or the mock Konimbo store on every screen (when the mock store runs)."""
+    """Serve the mock store, safe mode or normal mode on every screen. Normal mode only when
+    the server allows Konimbo writes (TEVA_KONIMBO_WRITES)."""
     return stores.switch(actor, body.store)
 
 
