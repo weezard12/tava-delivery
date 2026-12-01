@@ -69,6 +69,7 @@ OPEN = (
 UNTOUCHED = (FulfillmentState.READY, FulfillmentState.REVIEW)
 DUPLICATE_LOOKBACK = timedelta(days=14)
 STATUS_DISCOVERY_ORDERS = 100
+COUNTS = ("seen", "created", "updated", "left", "skipped", "failed", "reviews")
 
 
 def note_key(source: NoteSource, text: str, index: int) -> str:
@@ -94,10 +95,23 @@ class Sync:
     # The import.
 
     def run(self) -> SyncRun:
+        """Import now. An unexpected failure is recorded as a failed import (and logged with
+        its type and where it happened), never left to the caller."""
+        started = self.context.now()
+        try:
+            return self._run(started)
+        except Exception as failure:
+            logger.error(
+                "The Konimbo import failed unexpectedly",
+                exc_info=failure,
+                extra={"event": {"code": "sync_failed", "error": type(failure).__name__}},
+            )
+            return self._record(started, "failed", "sync_failed", dict.fromkeys(COUNTS, 0))
+
+    def _run(self, started: datetime) -> SyncRun:
         context = self.context
         store = context.providers.store
-        started = context.now()
-        counts = {"seen": 0, "created": 0, "updated": 0, "left": 0, "skipped": 0, "reviews": 0}
+        counts = dict.fromkeys(COUNTS, 0)
         error: str | None = None
         if store is None:
             return self._record(started, "skipped", "konimbo_not_configured", counts)
@@ -122,15 +136,40 @@ class Sync:
                 self._claim_store(session)
             self._simulated = self._simulated_statuses(session)
             for order in seen.values():
-                outcome = self._upsert(session, order, config)
+                outcome = self._upsert_alone(session, order, config)
                 counts[outcome] += 1
             self._remember_statuses(session, seen.values())
             if complete:
                 counts["left"] = self._scope_out(session, set(seen), created_after)
             counts["reviews"] = self._duplicates(session, config)
-        self._fetch_images()
+        try:
+            self._fetch_images()
+        except Exception as failure:
+            # The orders are in; their pictures wait for the next import.
+            logger.error(
+                "Product pictures could not be fetched",
+                exc_info=failure,
+                extra={"event": {"error": type(failure).__name__}},
+            )
+        if counts["failed"]:
+            complete = False
+            error = error or "orders_not_imported"
         outcome = "succeeded" if complete else ("partial" if seen else "failed")
         return self._record(started, outcome, error, counts)
+
+    def _upsert_alone(self, session: Session, order: StoreOrder, config: WarehouseConfig) -> str:
+        """One order in a savepoint of its own: an order that cannot be saved is left out and
+        logged (its number, the error's type and where), and the others are imported."""
+        try:
+            with session.begin_nested():
+                return self._upsert(session, order, config)
+        except Exception as failure:
+            logger.error(
+                "An order from Konimbo could not be imported; the others were",
+                exc_info=failure,
+                extra={"event": {"order": order.id, "error": type(failure).__name__}},
+            )
+            return "failed"
 
     # The store this database belongs to.
 
@@ -172,6 +211,11 @@ class Sync:
                 counts=counts,
             )
             session.add(run)
+        logger.log(
+            logging.INFO if outcome in ("succeeded", "skipped") else logging.WARNING,
+            "The Konimbo import finished",
+            extra={"event": {"outcome": outcome, "code": error, **counts}},
+        )
         self.context.events.queue_changed()
         return run
 
@@ -468,9 +512,12 @@ class Sync:
         existing = {note.store_key: note for note in fulfillment.notes if note.order_id == row.id}
         position = max((note.position for note in fulfillment.notes), default=-1) + 1
         keys = {key for key, *_ in wanted}
+        added: set[str] = set()
         for key, source, kind, text in wanted:
-            if key in existing:
+            # The same comment on two statuses (Konimbo repeats them) is one note.
+            if key in existing or key in added:
                 continue
+            added.add(key)
             fulfillment.notes.append(
                 Note(
                     order_id=row.id,
@@ -597,15 +644,12 @@ class Sync:
         now = self.context.now()
         counts: dict[str, int] = {}
         for order in orders:
-            if order.status_title:
-                counts[order.status_title] = counts.get(order.status_title, 0) + 1
+            if title := (order.status_title or "").strip()[:200]:
+                counts[title] = counts.get(title, 0) + 1
             for status in order.statuses:
-                if status.title:
-                    counts.setdefault(status.title, 0)
+                if title := status.title.strip()[:200]:
+                    counts.setdefault(title, 0)
         for title, seen in counts.items():
-            title = title.strip()[:200]
-            if not title:
-                continue
             option = session.get(StatusOption, title)
             if option is None:
                 session.add(StatusOption(title=title, last_seen_at=now, orders_seen=seen))

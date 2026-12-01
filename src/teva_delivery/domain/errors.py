@@ -132,6 +132,12 @@ MESSAGES: dict[str, tuple[int, str]] = {
         409,
         "ההזמנה עברה בקונימבו למצב שהמחסן לא מטפל בו. בדקו מול המשרד לפני שממשיכים.",
     ),
+    # The import (a sync run's error, shown on the settings page).
+    "orders_not_imported": (
+        500,
+        "חלק מההזמנות לא נשמרו, והשאר יובאו. הפרטים ביומן המערכת.",
+    ),
+    "sync_failed": (500, "הסנכרון עם קונימבו נכשל. הפרטים ביומן המערכת."),
     # Settings.
     "settings_invalid": (422, "ההגדרות לא נשמרו."),
     "store_switch_unavailable": (409, "קונימבו המדומה לא מוגדר בשירות, אז אין למה לעבור."),

@@ -65,6 +65,16 @@ created in the last `import_days` (default 21):
   person to decide; nothing is merged automatically, and a matching phone alone is never
   enough.
 
+Real orders repeat themselves: the office can write the same comment on two statuses, and an
+order can hold the same upgrade twice. A repeated comment is one note, a repeated item or
+upgrade is a line of its own (`#2`), and every text is cut to its column's length (PostgreSQL
+refuses a longer one). Each order is saved in a savepoint of its own: one that still cannot be
+saved is left out and logged (its number, the error's type and where it happened), the others
+are imported, and the run is `partial` with `orders_not_imported`, so orders that were not
+seen never leave the queue. A failure the import did not expect is recorded as a failed run
+(`sync_failed`) instead of an error answer. The settings page shows the run's message; the log
+screen shows the details.
+
 ## Rate budget
 
 Konimbo allows 100 requests per 10 minutes per token. The client keeps its own sliding window

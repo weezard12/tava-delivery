@@ -202,3 +202,43 @@ def test_live_updates_need_a_session(client: TestClient) -> None:
     ):
         socket.receive_json()
     assert closed.value.code == 4401
+
+
+def test_admins_read_the_log_without_customer_details(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overview = services(client).overview
+    name = "דנה לוי 050-1234567"
+
+    def broken() -> None:
+        raise RuntimeError(name)
+
+    monkeypatch.setattr(overview, "sync_view", broken)
+    failing = TestClient(client.app, raise_server_exceptions=False)
+    answer = failing.get("/api/v1/sync", headers=headers())
+    assert answer.json()["code"] == "internal_error"
+    request = answer.headers["X-Request-ID"]
+
+    assert client.get("/api/v1/logs", headers=headers()).json()["code"] == "admin_required"
+    logs = client.get(
+        "/api/v1/logs", params={"level": "ERROR"}, headers=headers(ADMIN_TOKEN)
+    ).json()
+    assert logs["kept_in_files"] and not logs["more"]
+    entry = logs["entries"][0]
+    assert entry["message"] == "Unhandled error on GET /api/v1/sync"
+    assert (entry["request_id"], entry["store"]) == (request, "demo")
+    assert entry["exception"]["type"] == "RuntimeError"
+    assert entry["exception"]["frames"][-1]["code"] == "raise RuntimeError(name)"
+    assert name not in answer.text + str(logs)
+
+    one = client.get(
+        "/api/v1/logs", params={"request_id": request}, headers=headers(ADMIN_TOKEN)
+    ).json()
+    assert [row["id"] for row in one["entries"]] == [entry["id"]]
+    none = client.get(
+        "/api/v1/logs", params={"search": "nothing like it"}, headers=headers(ADMIN_TOKEN)
+    ).json()
+    assert none["entries"] == []
+    params = {"before": entry["id"], "level": "ERROR"}
+    older = client.get("/api/v1/logs", params=params, headers=headers(ADMIN_TOKEN)).json()
+    assert entry["id"] not in [row["id"] for row in older["entries"]]

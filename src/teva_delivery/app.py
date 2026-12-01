@@ -15,6 +15,7 @@ from .api.middleware import RequestContextMiddleware
 from .api.v1.router import build_router
 from .core.clock import Clock, utc_now
 from .core.config import Settings
+from .core.logbook import LogBook
 from .core.logging import configure_logging
 from .persistence.database import Database
 from .providers.factory import (
@@ -54,7 +55,8 @@ def create_app(
     run the worker by hand instead of in its thread.
     """
     config = settings or Settings()
-    configure_logging(config.log_level, config.log_format)
+    book = LogBook(config.log_directory)
+    configure_logging(config.log_level, config.log_format, book)
     bus = EventBus()
     db = database or Database(config.database_url)
     context = Context(settings=config, db=db, providers=Providers(), clock=clock)
@@ -112,6 +114,17 @@ def create_app(
             for stack in stores.all():
                 refuse_another_store(stack)
             stores.load()
+            logger.info(
+                "The service started",
+                extra={
+                    "event": {
+                        "version": __version__,
+                        "stores": [stack.context.store_kind for stack in stores.all()],
+                        "serving": stores.active().context.store_kind,
+                        "log_files": book.kept_in_files,
+                    }
+                },
+            )
             if run_worker:
                 for stack in stores.all():
                     stack.worker.start()
@@ -149,6 +162,7 @@ def create_app(
         openapi_url="/api/openapi.json",
     )
     app.state.stores = stores
+    app.state.logbook = book
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)

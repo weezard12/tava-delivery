@@ -8,17 +8,22 @@ import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import make_url, text
+from sqlalchemy.orm import Session
 
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.domain.enums import Action, FulfillmentState, PrintMode
 from teva_delivery.domain.identity import Principal
+from teva_delivery.domain.ports import StoreOrder
 from teva_delivery.persistence.database import Database
+from teva_delivery.providers.demo import DemoStore
 from teva_delivery.providers.factory import build_providers
 from teva_delivery.services.container import Services, build_services
 from teva_delivery.services.context import Context, Providers
+from teva_delivery.services.sync import Sync
 
 from ..support import DANA, act, make_settings, pack_everything, settle
 
@@ -30,7 +35,8 @@ pytestmark = [
 
 
 @pytest.fixture
-def postgres(tmp_path: Path, clock: ManualClock) -> Iterator[Services]:
+def empty(tmp_path: Path, clock: ManualClock) -> Iterator[Services]:
+    """A new database, nothing imported yet."""
     db = Database(make_url(URL))
     with db.engine.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
@@ -40,10 +46,14 @@ def postgres(tmp_path: Path, clock: ManualClock) -> Iterator[Services]:
     settings = make_settings(tmp_path)
     context = Context(settings=settings, db=db, providers=Providers(), clock=clock)
     context.providers = build_providers(settings, clock, context.config)
-    services = build_services(context)
-    services.sync.run()
-    yield services
+    yield build_services(context)
     db.dispose()
+
+
+@pytest.fixture
+def postgres(empty: Services) -> Services:
+    empty.sync.run()
+    return empty
 
 
 def test_an_order_from_the_queue_to_pickup(postgres: Services, clock: ManualClock) -> None:
@@ -74,3 +84,44 @@ def test_packers_asking_at_the_same_moment_get_different_orders(postgres: Servic
         thread.join(30)
     ids = [value for value in taken.values() if value is not None]
     assert len(ids) == len(set(ids)) == len(packers)
+
+
+def test_real_orders_that_repeat_themselves_are_imported(empty: Services) -> None:
+    """As a real order was: the same office comment on two statuses, the same upgrade twice,
+    and texts longer than their columns, which PostgreSQL (unlike SQLite) refuses."""
+    store = empty.context.providers.store
+    assert isinstance(store, DemoStore)
+    order = store.get_order("20001")
+    comment = "<p>נא להוסיף סבון פנים נוסף&nbsp;</p>"
+    statuses = [
+        {"status_option_title": title, "username": "משרד", "comment": comment}
+        for title in ("הערה", order.status_title, "הערה")
+    ]
+    upgrade = {"item_id": 1, "topic_title": "אריזה " * 50, "title": "מתנה " * 100}
+    item = {"id": None, "code": "X" * 300, "title": "מוצר", "quantity": 1}
+    store.edit(
+        "20001",
+        statuses=statuses,
+        upgrades=[upgrade, upgrade],
+        items=[item, item],
+        phone=", ".join(["050-1234567"] * 6),
+    )
+    run = empty.sync.run()
+    assert (run.outcome, run.error, run.counts["failed"]) == ("succeeded", None, 0)
+
+
+def test_an_order_that_fails_in_the_database_leaves_the_others_imported(
+    empty: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upsert = Sync._upsert
+
+    def failing(self: Sync, session: Session, order: StoreOrder, config: Any) -> str:
+        if order.id == "20001":
+            # A statement PostgreSQL refuses aborts the transaction, up to the savepoint.
+            session.execute(text("SELECT 1 / 0"))
+        return upsert(self, session, order, config)
+
+    monkeypatch.setattr(Sync, "_upsert", failing)
+    run = empty.sync.run()
+    assert (run.outcome, run.error, run.counts["failed"]) == ("partial", "orders_not_imported", 1)
+    assert run.counts["created"] > 0

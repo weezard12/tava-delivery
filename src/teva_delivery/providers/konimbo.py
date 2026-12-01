@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -76,25 +76,48 @@ def _decimal(value: object) -> Decimal | None:
 def _quantity(value: object) -> int:
     try:
         return max(int(float(str(value))), 0)
-    except ValueError:
+    except ValueError, OverflowError:
         return 0
 
 
+KEY_LENGTH = 120  # lines.store_key
+
+
+def unexpected(part: str, wanted: str, *, order: str | None = None) -> NoReturn:
+    """Konimbo's answer is not what its documentation says: say what was missing."""
+    event = {"code": "konimbo_unexpected_response", "part": part, "wanted": wanted}
+    if order is not None:
+        event["order"] = order
+    logger.error("Konimbo's answer was not as documented", extra={"event": event})
+    raise ProviderError("konimbo_unexpected_response", sent=False)
+
+
 def parse_order(data: dict[str, Any]) -> StoreOrder:
-    """Keep the fields the warehouse needs. Unknown and payment fields are dropped here."""
+    """Keep the fields the warehouse needs. Unknown and payment fields are dropped here.
+
+    Every text is cut to its column's length, and every line gets a key of its own within
+    the order (the same item or upgrade twice is numbered), so no real order can stop the
+    import when it is saved.
+    """
     order_id = _text(data.get("id"), 40)
     created = _time(data.get("created_at"))
-    if order_id is None or created is None:
-        raise ProviderError("konimbo_unexpected_response", sent=False)
+    if order_id is None:
+        unexpected("order", "an id")
+    if created is None:
+        unexpected("order", "a creation time it can read", order=order_id)
     lines: list[StoreLine] = []
     seen: dict[str, int] = {}
+
+    def unique(base: str) -> str:
+        base = base[: KEY_LENGTH - 8]
+        seen[base] = seen.get(base, 0) + 1
+        return base if seen[base] == 1 else f"{base}#{seen[base]}"
+
     for item in data.get("items") or []:
         if not isinstance(item, dict):
             continue
         item_id = _text(item.get("id"), 40)
-        base = f"item:{item_id}" if item_id else f"sku:{_text(item.get('code'), 120)}"
-        seen[base] = seen.get(base, 0) + 1
-        key = base if seen[base] == 1 else f"{base}#{seen[base]}"
+        key = unique(f"item:{item_id}" if item_id else f"sku:{_text(item.get('code'), 120)}")
         quantity = _quantity(item.get("quantity"))
         if quantity <= 0:
             continue
@@ -115,13 +138,13 @@ def parse_order(data: dict[str, Any]) -> StoreOrder:
         quantity = _quantity(upgrade.get("quantity") or 1)
         if quantity <= 0:
             continue
-        key = f"upgrade:{upgrade.get('item_id')}:{topic}:{title}"[:120]
+        key = unique(f"upgrade:{upgrade.get('item_id')}:{topic}:{title}")
         lines.append(
             StoreLine(
                 key=key,
                 item_id=None,
                 sku=_text(upgrade.get("inventory_code"), 120),
-                title=f"{topic}: {title}" if topic else title,
+                title=(f"{topic}: {title}" if topic else title)[:500],
                 quantity=quantity,
                 kind=LineKind.UPGRADE,
             )
@@ -296,11 +319,25 @@ class KonimboClient:
             else:
                 response = self._client.request(method, path, params=query)
         except httpx.ConnectError, httpx.ConnectTimeout:
+            self._unreachable(method, path, "connect")
             raise ProviderError("konimbo_unavailable", retryable=True, sent=False) from None
-        except httpx.HTTPError:
+        except httpx.HTTPError as failure:
             # The request may have arrived: a write is uncertain until read back.
+            self._unreachable(method, path, type(failure).__name__)
             raise ProviderError("konimbo_unavailable", retryable=True, sent=write) from None
         self._observe_limit(response)
+        if response.status_code != 200:
+            # The status and the endpoint, never the URL (the token is in it) or the body.
+            logger.warning(
+                "Konimbo answered with an error",
+                extra={
+                    "event": {
+                        "status": response.status_code,
+                        "method": method,
+                        "endpoint": re.sub(r"/\d+", "/{id}", path),
+                    }
+                },
+            )
         if response.status_code == 401:
             if self._blocked(response):
                 self._budget.exhaust()
@@ -318,6 +355,18 @@ class KonimboClient:
         if response.status_code != 200:
             raise ProviderError("konimbo_unexpected_response", sent=write)
         return response
+
+    def _unreachable(self, method: str, path: str, error: str) -> None:
+        logger.warning(
+            "Konimbo could not be reached",
+            extra={
+                "event": {
+                    "method": method,
+                    "endpoint": re.sub(r"/\d+", "/{id}", path),
+                    "error": error,
+                }
+            },
+        )
 
     def _observe_limit(self, response: httpx.Response) -> None:
         current = response.headers.get("x-rate-limit-current")
@@ -347,7 +396,7 @@ class KonimboClient:
         try:
             return response.json()
         except ValueError:
-            raise ProviderError("konimbo_unexpected_response", sent=False) from None
+            unexpected("answer", "JSON")
 
     # The store port.
 
@@ -369,7 +418,7 @@ class KonimboClient:
             response = self._request("GET", "/orders", params={**params, "page": str(page)})
             data = self._json(response)
             if not isinstance(data, list):
-                raise ProviderError("konimbo_unexpected_response", sent=False)
+                unexpected("orders", f"a list, not {type(data).__name__}")
             for entry in data:
                 if isinstance(entry, dict):
                     yield parse_order(entry)

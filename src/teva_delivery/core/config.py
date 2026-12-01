@@ -192,6 +192,8 @@ class Settings(BaseSettings):
 
     log_format: Literal["text", "json"] = "text"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # The log screen's files (core/logbook.py); <data_dir>/logs when not set.
+    log_dir: Path | None = None
 
     @field_validator(
         "auth_url",
@@ -291,6 +293,10 @@ class Settings(BaseSettings):
     @property
     def postgres_configured(self) -> bool:
         return bool(self.postgres_host and self.postgres_database and self.postgres_user)
+
+    @property
+    def log_directory(self) -> Path:
+        return self.log_dir or self.data_dir / "logs"
 
     @property
     def database_url(self) -> URL | Path:

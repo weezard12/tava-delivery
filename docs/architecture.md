@@ -16,7 +16,7 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
 
 `src/teva_delivery/` follows teva-printer's layout:
 
-- `core/`: settings (`TEVA_*`), logging, the clock.
+- `core/`: settings (`TEVA_*`), logging, the log book (the log screen's records), the clock.
 - `domain/`: pure rules with no I/O. The Hebrew parser (`hebrew/`), note classification,
   address splitting, duplicate grouping, packing rules and state transitions, error codes and
   their Hebrew messages, and the provider ports.
@@ -88,5 +88,7 @@ of store sends `{"type": "store", "active"}`, and the screen refetches everythin
 
 Logs carry request IDs, job and order IDs, codes and counts: never customer names, phones,
 addresses, tokens, cookies or label links (httpx's own request log is silenced because
-Konimbo's token travels in the URL). Phones and e-mails are masked in the duplicate review.
+Konimbo's token travels in the URL). An exception is logged as its type and frames, never its
+text, which can hold SQL parameters or a provider's answer (`core/logging.py`); the log screen
+shows the same records to admins (`core/logbook.py`, `GET /api/v1/logs`). Phones and e-mails are masked in the duplicate review.
 The AI sees product names, quantities and masked packing notes, never contact details.

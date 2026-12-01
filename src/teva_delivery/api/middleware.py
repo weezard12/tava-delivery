@@ -2,10 +2,11 @@
 
 Each request gets an ID, taken from a well-formed ``X-Request-ID`` header (as a proxy
 may set) or generated. It is returned in the response header and attached to every log
-line written while the request runs. ``X-Teva-Confirm-Store: yes`` says the person confirmed
-the writes to the real store this request makes (normal mode, ``services/confirmation.py``);
-without it such a request is rolled back and answered ``store_write_unconfirmed``. The access
-log records the method, path, status and duration, never the query string.
+line written while the request runs, with the mode that serves it. ``X-Teva-Confirm-Store:
+yes`` says the person confirmed the writes to the real store this request makes (normal
+mode, ``services/confirmation.py``); without it such a request is rolled back and answered
+``store_write_unconfirmed``. The access log records the method, path, status and duration,
+never the query string.
 """
 
 import logging
@@ -16,13 +17,14 @@ from uuid import uuid4
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..core.logging import request_id
+from ..core.logging import request_id, store
 from ..services.confirmation import CONFIRM_HEADER, request_scope
 
 REQUEST_ID_HEADER = "x-request-id"
 _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
-# Docker polls these every few seconds. Log them only at DEBUG.
-QUIET_PATHS = frozenset({"/healthz", "/livez"})
+# Docker polls these every few seconds, and reading the log must not fill it. Log them only
+# at DEBUG.
+QUIET_PATHS = frozenset({"/healthz", "/livez", "/api/v1/logs"})
 
 access_log = logging.getLogger("teva_delivery.access")
 
@@ -33,6 +35,13 @@ def confirmed_store_writes(scope: Scope) -> bool:
         name == CONFIRM_HEADER.encode() and value.strip().lower() in (b"yes", b"true", b"1")
         for name, value in scope.get("headers", ())
     )
+
+
+def serving_store(scope: Scope) -> str | None:
+    """The mode the screens serve now, which serves this request (for the log)."""
+    stores = getattr(getattr(scope.get("app"), "state", None), "stores", None)
+    active = getattr(stores, "active", None)
+    return active().context.store_kind if callable(active) else None
 
 
 def incoming_request_id(scope: Scope) -> str:
@@ -55,8 +64,10 @@ class RequestContextMiddleware:
             return
 
         current = incoming_request_id(scope)
-        scope.setdefault("state", {})["request_id"] = current
+        serving = serving_store(scope)
+        scope.setdefault("state", {}).update(request_id=current, store=serving)
         token = request_id.set(current)
+        mode = store.set(serving)
         started = perf_counter()
         status = 500
 
@@ -91,3 +102,4 @@ class RequestContextMiddleware:
                 },
             )
             request_id.reset(token)
+            store.reset(mode)
