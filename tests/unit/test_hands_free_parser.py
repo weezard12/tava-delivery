@@ -116,7 +116,8 @@ def test_a_long_sentence_is_a_conversation() -> None:
     "transcript",
     [
         "סיימתי",
-        "סיימתי את ההזמנה",
+        "גמרנו",
+        "ההזמנה מוכנה",
         "תחזור להזמנה הקודמת",
         "תדפיס מדבקה",
         "שלוף לי מדבקה",
@@ -171,6 +172,36 @@ def test_the_next_order_is_heard_where_nothing_else_is() -> None:
     ]
     for transcript in ("סרום שפע", "תבטל", "תבטל את האחרון", "עשיתי את ההערה"):
         assert not parse_hands_free(transcript, nothing).commands, transcript
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    ["סיימתי את ההזמנה", "סיימנו את ההזמנה", "גמרתי את ההזמנה הזאת", "תסגור את ההזמנה"],
+)
+def test_completing_the_order_is_taken_when_it_is_asked_for(transcript: str) -> None:
+    result = parse_hands_free(transcript, ALL_OPEN)
+    assert [command.action for command in result.commands] == [Action.COMPLETE_ORDER]
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        # Said about anything.
+        "סיימתי את הקפה",
+        "ההזמנה מוכנה לאיסוף",
+        "מתי סיימתי את ההזמנה?",
+        "לא סיימתי את ההזמנה",
+        "אל תסגור את ההזמנה",
+        "דנה סיימה אתמול את ההזמנה של הלקוחה מרחוב הרצל",
+    ],
+)
+def test_talk_about_finishing_is_left_alone(transcript: str) -> None:
+    assert commands(transcript) == []
+
+
+def test_a_packed_order_is_not_completed_again_by_the_room() -> None:
+    nothing = OrderContext(lines=(), notes=())
+    assert not parse_hands_free("סיימתי את ההזמנה", nothing).commands
 
 
 def test_a_note_needs_a_verb() -> None:

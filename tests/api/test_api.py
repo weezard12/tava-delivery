@@ -170,12 +170,12 @@ def test_voice_heard_hands_free_is_read_by_the_hands_free_rules(client: TestClie
     heard = client.post("/api/v1/voice/text", json=chatter, headers=headers()).json()
     assert (heard["outcome"], heard["speech"]) == ("ignored", "")
     # Asked for, a sentence that is not a command is ignored too; the word that differs is the
-    # one that is stricter: a command to complete the order is not taken from the room.
-    complete = {**chatter, "transcript": "סיימתי את ההזמנה", "utterance_id": "utt-api-hf-0002"}
-    assert client.post("/api/v1/voice/text", json=complete, headers=headers()).json()[
-        "outcome"
-    ] == ("ignored")
-    asked = {**complete, "utterance_id": "utt-api-hf-0003", "hands_free": False}
+    # one that is stricter: a command to print a label is not taken from the room.
+    label = {**chatter, "transcript": "תדפיס מדבקה", "utterance_id": "utt-api-hf-0002"}
+    assert client.post("/api/v1/voice/text", json=label, headers=headers()).json()["outcome"] == (
+        "ignored"
+    )
+    asked = {**label, "utterance_id": "utt-api-hf-0003", "hands_free": False}
     assert client.post("/api/v1/voice/text", json=asked, headers=headers()).json()["outcome"] == (
         "failed"
     )
