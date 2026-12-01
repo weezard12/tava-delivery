@@ -154,6 +154,10 @@ def test_voice_text_and_audio(client: TestClient) -> None:
     assert heard["transcript"] == "מה עוד חסר?"
 
 
+def test_the_service_says_that_it_reads_hands_free_listening(client: TestClient) -> None:
+    assert client.get("/api/v1/info", headers=headers()).json()["voice_hands_free"] is True
+
+
 def test_voice_heard_hands_free_is_read_by_the_hands_free_rules(client: TestClient) -> None:
     work = client.post("/api/v1/work/next", headers=headers()).json()
     order = work["fulfillment"]["id"]

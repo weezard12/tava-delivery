@@ -65,7 +65,9 @@ products still open), and the answer says what was done and what was not.
 
 A switch on the voice panel keeps the microphone open (the browser cuts the room into
 sentences by the pauses and sends each one as it ends), so the packer's hands stay on the
-products. The request is the same `/voice/text` or `/voice/audio` with `hands_free` set, and
+products. `/info` says `voice_hands_free: true`, and a screen offers the switch only then: a
+service that does not know the field would read what the room says as if it were asked for. The
+request is the same `/voice/text` or `/voice/audio` with `hands_free` set, and
 the service reads it with `domain/hebrew/hands_free.py`, which acts on far less than a sentence
 somebody pressed the button for, because everything said in the room arrives:
 
