@@ -13,6 +13,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
 | `GET /items/{id}?attributes=id,title,images` | A product picture, a few per sync, cached. |
+| `GET /items?attributes=id,title,code,quantity,inventory,visible&sort_by=id&page=…` | The stock screen: the catalog and its stock, 20 products a page, a few pages at a time. |
 
 The token travels as the `token` query parameter, as Konimbo documents, so httpx's own request
 log is turned off and the service never logs URLs. `attributes` always names the fields the
@@ -75,12 +76,44 @@ seen never leave the queue. A failure the import did not expect is recorded as a
 (`sync_failed`) instead of an error answer. The settings page shows the run's message; the log
 screen shows the details.
 
+## Stock
+
+The stock screen (`GET /api/v1/stock`, any employee) lists the store's products with their
+stock, what is sold out, and what the open orders still need. Nothing on it writes to the
+store, in any mode, and packing never changes the stock.
+
+- **Reading the catalog.** Every `stock_sync_minutes` (default 10; 0 turns it off) the worker
+  of the mode on the screens reads the next pages of `GET /items`, 20 products a page, at most
+  10 pages a run, and only while more than 20 requests are left in the budget, so the import
+  and the writes always have room. A large catalog is read over a few runs; where the reading
+  has come to is kept (`runtime_settings.stock_read`), and the screen shows it. When a whole
+  reading ends, a product it did not see has left the catalog. An admin can read the next
+  pages at once (`POST /api/v1/stock/refresh`).
+- **What Konimbo gives.** `quantity` is the simple stock (Konimbo's documentation: an
+  integer). A product with stock variants has them in `inventory` (`code`, `free`), each
+  variant's stock; the documentation describes `inventory` for writes, so a store that does
+  not return it on a read shows the product's simple stock only. A product with no number is
+  shown as stock not kept.
+- **What the open orders need.** For each product, the units of the product lines of open
+  orders (in the queue, under review, set aside, awaiting stock or being packed) that are not
+  in a box yet, how many orders need it, how many of them wait for stock, and the units
+  packers reported missing. An upgrade line with a stock code (`inventory_code`) counts for
+  that variant. A line without a product ID joins the catalog product with its SKU.
+- **What the stock means.** Konimbo lowers a product's stock when a customer places an
+  order, and only then, and lets customers order only what is in stock (the store owner's
+  account, 2026-12-01; the API documentation does not say). So the stock is what is left to
+  sell: every open order is already taken off it, and the screen shows it as Konimbo gives
+  it. A product is sold out when its stock, or one of its variants' stock, is at zero or
+  below; sold-out products come first, then those whose orders wait for stock or that packers
+  could not find.
+
 ## Rate budget
 
 Konimbo allows 100 requests per 10 minutes per token. The client keeps its own sliding window
 (`konimbo_request_budget`, default 70), reads Konimbo's rate headers when present, and stops
 for the rest of the window on a 429. Product pictures are fetched only while at least 10
-requests are left. The import status on the screen shows the requests left.
+requests are left, and the catalog for the stock screen only while more than 20 are. The
+import status on the screen shows the requests left.
 
 ## The three modes
 
@@ -97,8 +130,8 @@ orders, jobs and warehouse settings never meet.
 
 - **Mock store.** Runs when `TEVA_KONIMBO_MOCK_URL` is set (below).
 - **Safe mode.** Runs when `TEVA_KONIMBO_TOKEN` is set. Its client is read only twice over: its
-  transport lets out only the three reads (a `GET` with no body to `/orders`, `/orders/{id}`
-  or `/items/{id}`) and refuses anything else before it leaves the process
+  transport lets out only the four reads (a `GET` with no body to `/orders`, `/orders/{id}`,
+  `/items` or `/items/{id}`) and refuses anything else before it leaves the process
   (`konimbo_read_only`), and its status write refuses at once. Each status or note job is
   recorded as *test mode* and finished without a request. A status change is then shown on the
   order in safe mode's database, and kept across imports until Konimbo itself gives the order a
@@ -143,7 +176,7 @@ test mode until `TEVA_KONIMBO_WRITES=true`.
 
 ## The mock store
 
-`teva_delivery.mock_konimbo` is a small HTTP service that answers the four calls above, and
+`teva_delivery.mock_konimbo` is a small HTTP service that answers the five calls above, and
 nothing else, with invented orders kept in a JSON file. In live mode the service runs it next
 to Konimbo (`TEVA_KONIMBO_MOCK_URL`), end to end through the real Konimbo client: the import
 with its paging and rate headers, the status writes, their read-back, and the shipment number.
@@ -163,7 +196,8 @@ customer's.
   The wording of that line is our guess (`docs/open-questions.md`).
 - **Limits.** The token must match (`KONIMBO_MOCK_TOKEN`), and 100 requests per ten minutes
   are allowed, with Konimbo's rate headers. A `PUT` takes only `{"order": {"statuses": […]}}`.
-  Items have no pictures. The mock store never reaches Cargo, so the label step is skipped and
+  Items have no pictures. The catalog is the demo products with invented stock, a few of
+  them short of what the orders need, and a product with stock variants. The mock store never reaches Cargo, so the label step is skipped and
   the order goes straight to awaiting pickup.
 
 ```bash

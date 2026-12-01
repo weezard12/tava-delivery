@@ -8,8 +8,10 @@ from teva_delivery.domain.ports import (
     InterpreterContext,
     PrintCredentials,
     PrintReceipt,
+    ProductPage,
     ProposedAction,
     StoreOrder,
+    StoreProduct,
 )
 from teva_delivery.providers.demo import DemoCarrier, DemoPrinter, DemoStore
 
@@ -44,6 +46,38 @@ class FlakyStore(DemoStore):
             self.lose_next_answer = False
             raise ProviderError("konimbo_unavailable", retryable=True, sent=True)
         return result
+
+
+class CatalogStore(DemoStore):
+    """The demo store with a catalog of any size, 20 products a page, a request budget the
+    test sets, and a failure on request."""
+
+    def __init__(self, *args: Any, products: int = 0, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.catalog = [
+            StoreProduct(item_id=str(5000 + n), title=f"מוצר {n}", code=f"P{n}", quantity=n)
+            for n in range(products)
+        ]
+        self.left = 100
+        self.pages: list[int] = []
+        self.fail_with: Exception | None = None
+
+    @property
+    def requests_left(self) -> int:
+        return self.left
+
+    def list_products(self, page: int) -> ProductPage:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.pages.append(page)
+        self.left -= 1
+        start = (page - 1) * 20
+        following = page + 1 if start + 20 < len(self.catalog) else None
+        return ProductPage(
+            products=tuple(self.catalog[start : start + 20]),
+            next_page=following,
+            total=len(self.catalog),
+        )
 
 
 class WrongLabelCarrier(DemoCarrier):

@@ -3,7 +3,8 @@
 - ``GET /v1/orders`` with ``status_option_title``, ``created_at_min``, ``page`` and
   ``attributes``; the next page is named in an ``X-Pagination-Links`` header.
 - ``GET /v1/orders/{id}`` and ``PUT /v1/orders/{id}`` with ``{"order": {"statuses": [...]}}``.
-- ``GET /v1/items/{id}``.
+- ``GET /v1/items`` with ``page`` and ``attributes`` (the catalog and its stock, with
+  ``X-Pagination-Links`` and ``X-Pagination-Total``) and ``GET /v1/items/{id}``.
 
 The token is checked on every call (query or body), and the answers carry Konimbo's rate
 headers, counted over a sliding ten minutes, so the client's budget runs as it would.
@@ -175,6 +176,25 @@ def create_app(
         if order is None:
             return answer({"error": "Not found"}, 404, headers=headers)
         return answer(_fields(order, request.query_params.get("attributes")), headers=headers)
+
+    @app.get("/v1/items")
+    def list_items(request: Request) -> JSONResponse:
+        headers = admitted(request)
+        if isinstance(headers, JSONResponse):
+            return headers
+        try:
+            page = int(request.query_params.get("page") or 1)
+        except ValueError:
+            return answer({"error": "Bad request"}, 400, headers=headers)
+        if page < 1:
+            return answer({"error": "Bad request"}, 400, headers=headers)
+        items, has_next, total = store.items(page)
+        headers["X-Pagination-Total"] = str(total)
+        if has_next:
+            following = request.url.remove_query_params("token").include_query_params(page=page + 1)
+            headers["X-Pagination-Links"] = f'<{following}>; rel="next"'
+        attributes = request.query_params.get("attributes")
+        return answer([_fields(item, attributes) for item in items], headers=headers)
 
     @app.get("/v1/items/{item_id}")
     def get_item(item_id: str, request: Request) -> JSONResponse:

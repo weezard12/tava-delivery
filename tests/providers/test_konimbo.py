@@ -9,7 +9,14 @@ import pytest
 
 from teva_delivery.domain.enums import LineKind
 from teva_delivery.domain.errors import ProviderError
-from teva_delivery.providers.konimbo import KonimboClient, RequestBudget, next_page, parse_order
+from teva_delivery.providers.konimbo import (
+    PRODUCT_FIELDS,
+    KonimboClient,
+    RequestBudget,
+    next_page,
+    parse_order,
+    parse_product,
+)
 
 TOKEN = "konimbo-test-token"
 SINCE = datetime(2026, 11, 1, tzinfo=UTC)
@@ -267,38 +274,47 @@ def test_a_read_only_client_reads_and_never_writes() -> None:
         ("DELETE", "orders/100", None),
         ("HEAD", "orders/100", None),
         ("OPTIONS", "orders", None),
-        # A GET that carries a body, or goes anywhere but the three documented reads.
+        ("PUT", "items/7", {"item": {"quantity": "5"}}),
+        ("POST", "items", {"item": {}}),
+        ("DELETE", "items/7", None),
+        # A GET that carries a body, or goes anywhere but the four documented reads.
         ("GET", "orders/100", {"order": {"statuses": []}}),
+        ("GET", "items", {"item": {"quantity": "5"}}),
         ("GET", "orders/100/statuses", None),
         ("GET", "orders/abc", None),
         ("GET", "customers", None),
-        ("GET", "items", None),
+        ("GET", "store_categories", None),
+        ("GET", "items/0", {"item": {}}),
+        ("GET", "items/7/inventory", None),
         ("GET", "https://api.konimbo.co.il/v2/orders", None),
         ("GET", "https://api.konimbo.co.il/orders", None),
     ],
 )
-def test_a_read_only_client_lets_out_only_the_three_reads(
+def test_a_read_only_client_lets_out_only_the_four_reads(
     method: str, path: str, body: dict[str, Any] | None
 ) -> None:
     sent: list[str] = []
 
     def konimbo(request: httpx.Request) -> httpx.Response:
         sent.append(f"{request.method} {request.url.path}")
-        return httpx.Response(200, json=[] if request.url.path.endswith("/orders") else order())
+        listing = request.url.path.endswith(("/orders", "/items"))
+        return httpx.Response(200, json=[] if listing else order())
 
     store = KonimboClient(TOKEN, budget=50, transport=httpx.MockTransport(konimbo), read_only=True)
     with pytest.raises(ProviderError) as refused:
         store._client.request(method, path, params={"token": TOKEN}, json=body)
     assert (refused.value.code, refused.value.sent) == ("konimbo_read_only", False)
     assert sent == []
-    # The three reads the service uses still go out, to Konimbo's documented paths.
+    # The four reads the service uses still go out, to Konimbo's documented paths.
     store.get_order("100")
     list(store.list_orders(None, datetime(2026, 11, 1, tzinfo=UTC)))
     store.get_product("7")
+    store.list_products(1)
     assert sent == [
         "GET /v1/orders/100",
         "GET /v1/orders",
         "GET /v1/items/7",
+        "GET /v1/items",
     ]
     store.close()
 
@@ -319,3 +335,79 @@ def test_two_clients_of_one_token_share_its_budget() -> None:
     with pytest.raises(ProviderError) as limited:
         normal.get_order("100")
     assert limited.value.code == "konimbo_rate_limited"
+
+
+def test_the_catalog_is_read_a_page_at_a_time_with_its_stock() -> None:
+    asked: list[dict[str, str]] = []
+    links = (
+        '<https://api.konimbo.co.il/v1/items?page=1>; rel="first", '
+        '<https://api.konimbo.co.il/v1/items?page=3>; rel="next"'
+    )
+
+    def konimbo(request: httpx.Request) -> httpx.Response:
+        asked.append(dict(request.url.params))
+        items: list[Any] = [
+            {"id": 7, "title": "סבון", "code": "SOAP", "quantity": "12", "visible": True},
+            {"id": "8", "title": "שמן", "code": None, "quantity": -3.0, "visible": "false"},
+            {
+                "id": 9,
+                "title": "מארז",
+                "quantity": None,
+                "inventory": [
+                    {
+                        "id": 1,
+                        "code": "GIFT-S",
+                        "upgrade_topic_title": "גודל",
+                        "upgrade_title": "קטן",
+                        "free": "4",
+                        "price": "0",
+                    },
+                    {"code": "GIFT-L", "free": "lots"},
+                    {"free": 3},
+                    "not an entry",
+                ],
+            },
+            {"id": "abc", "title": "no id"},
+            {"title": "no id at all"},
+            "not an item",
+            {"id": 10, "quantity": "", "cost": "secret cost"},
+        ]
+        headers = {"X-Pagination-Links": links, "X-Pagination-Total": "41"}
+        return httpx.Response(200, json=items, headers=headers)
+
+    page = client(konimbo).list_products(2)
+    assert asked == [{"token": TOKEN, "attributes": PRODUCT_FIELDS, "sort_by": "id", "page": "2"}]
+    assert (page.next_page, page.total) == (3, 41)
+    assert [(p.item_id, p.code, p.quantity, p.visible) for p in page.products] == [
+        ("7", "SOAP", 12, True),
+        ("8", None, -3, False),
+        ("9", None, None, None),
+        ("10", None, None, None),
+    ]
+    variants = page.products[2].variants
+    assert [(v.code, v.title, v.free) for v in variants] == [
+        ("GIFT-S", "גודל: קטן", 4),
+        ("GIFT-L", None, None),
+    ]
+    assert parse_product({"id": 11, "quantity": True}) is not None
+    assert parse_product({"id": 11, "quantity": "1e30"}).quantity is None  # type: ignore[union-attr]
+
+
+def test_the_catalog_listing_stops_where_konimbo_says_and_refuses_odd_answers() -> None:
+    def last_page(request: httpx.Request) -> httpx.Response:
+        back = '<https://api.konimbo.co.il/v1/items?page=1>; rel="next"'
+        return httpx.Response(200, json=[{"id": 1}], headers={"X-Pagination-Links": back})
+
+    page = client(last_page).list_products(4)
+    # A "next" link that goes back would read the catalog in circles.
+    assert (page.next_page, page.total) == (None, None)
+
+    empty = client(lambda request: httpx.Response(200, json=[])).list_products(1)
+    assert (empty.products, empty.next_page) == ((), None)
+
+    with pytest.raises(ProviderError) as odd:
+        client(lambda request: httpx.Response(200, json={"items": []})).list_products(1)
+    assert odd.value.code == "konimbo_unexpected_response"
+    with pytest.raises(ProviderError) as refused:
+        client(lambda request: httpx.Response(200, json=[])).list_products(0)
+    assert refused.value.code == "konimbo_rejected"

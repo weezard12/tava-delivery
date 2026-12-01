@@ -183,6 +183,26 @@ def test_duplicates_aliases_and_sync(client: TestClient) -> None:
     assert printers == [{"id": "demo-label", "label": "מדפסת מדבקות (הדגמה)"}]
 
 
+def test_everyone_sees_the_stock_and_admins_read_it_again(client: TestClient) -> None:
+    before = client.get("/api/v1/stock", headers=headers())
+    assert before.status_code == 200
+    assert before.json()["read"]["completed_at"] is None
+    refused = client.post("/api/v1/stock/refresh", headers=headers())
+    assert refused.json()["code"] == "admin_required"
+    read = client.post("/api/v1/stock/refresh", headers=headers(ADMIN_TOKEN)).json()
+    assert read["read"]["completed_at"] and read["read"]["last_run"]["outcome"] == "succeeded"
+    first = read["products"][0]
+    assert (first["item_id"], first["sold_out"], first["quantity"], first["needed"]) == (
+        "1003",
+        True,
+        0,
+        3,
+    )
+    assert (read["products_sold_out"], read["awaiting_orders"]) == (2, 0)
+    # No customer detail on the stock screen.
+    assert "דנה כהן" not in str(read) and "050-" not in str(read)
+
+
 def test_live_updates(client: TestClient) -> None:
     with client.websocket_connect("/api/v1/events", headers=headers()) as socket:
         assert socket.receive_json() == {"type": "hello"}

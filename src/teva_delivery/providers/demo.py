@@ -21,12 +21,13 @@ from ..domain.ports import (
     PrintCredentials,
     PrintReceipt,
     ProductInfo,
+    ProductPage,
     ShipmentRequest,
     ShipmentStatus,
     StoreOrder,
 )
 from ..services.warehouse_config import DEMO_PRINTER_ID, WarehouseConfig
-from .konimbo import parse_order
+from .konimbo import parse_order, parse_product
 
 SELF_PICKUP = "איסוף עצמי"
 
@@ -42,6 +43,47 @@ PRODUCTS: dict[str, tuple[str, str]] = {
     "1009": ("מגבון פנים במבוק", "BMB-WIPE"),
     "1010": ("שמפו מוצק רוזמרין", "SHMP-RSM"),
 }
+
+# Invented stock left to sell (Konimbo takes each order off), so the stock screen has something
+# to show: 1003 is sold out. None: a stock the store does not keep.
+STOCK: dict[str, int | None] = {
+    "1001": 3,
+    "1002": 12,
+    "1003": 0,
+    "1004": 8,
+    "1005": 1,
+    "1006": 20,
+    "1007": 2,
+    "1008": 6,
+    "1009": 10,
+    "1010": 15,
+}
+# Products only in the catalog (no demo order has them), one with stock variants.
+CATALOG_ONLY: dict[str, dict[str, Any]] = {
+    "1011": {
+        "title": "מארז מתנה טבעי",
+        "code": "GIFT-BOX",
+        "quantity": None,
+        "inventory": [
+            {"code": "GIFT-S", "upgrade_topic_title": "גודל", "upgrade_title": "קטן", "free": 4},
+            {"code": "GIFT-L", "upgrade_topic_title": "גודל", "upgrade_title": "גדול", "free": 0},
+        ],
+    },
+    "1012": {"title": "מברשת שיער מעץ", "code": "BRUSH-WD", "quantity": 7},
+}
+
+
+def catalog_items() -> list[dict[str, Any]]:
+    """The demo catalog in Konimbo's item shape, with its stock, oldest product first."""
+    items: list[dict[str, Any]] = [
+        {"id": int(item), "title": title, "code": code, "quantity": STOCK.get(item, 0)}
+        for item, (title, code) in PRODUCTS.items()
+    ]
+    items += [{"id": int(item), **fields} for item, fields in CATALOG_ONLY.items()]
+    for item in items:
+        item["visible"] = True
+    return items
+
 
 # (hours ago, status, payment, customer, phone, email, address, note, shipping, items)
 ORDERS: tuple[tuple[Any, ...], ...] = (
@@ -301,6 +343,16 @@ class DemoStore:
         if product is None:
             return None
         return ProductInfo(item_id=item_id, title=product[0], image_url=None)
+
+    def list_products(self, page: int) -> ProductPage:
+        """The whole demo catalog is one page."""
+        items = catalog_items()
+        found = [parse_product(item) for item in items] if page == 1 else []
+        return ProductPage(
+            products=tuple(product for product in found if product is not None),
+            next_page=None,
+            total=len(items),
+        )
 
 
 class DemoCarrier:

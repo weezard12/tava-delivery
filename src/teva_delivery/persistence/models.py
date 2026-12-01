@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -328,7 +329,8 @@ class ProductAlias(Base):
 
 
 class Product(Base):
-    """Product details fetched from the store for the screen (images)."""
+    """A store product: its picture for the packing screen, and its stock for the stock
+    screen, as the store's catalog last gave them."""
 
     __tablename__ = "products"
 
@@ -337,6 +339,15 @@ class Product(Base):
     image_url: Mapped[str | None] = mapped_column(Text, default=None)
     fetched_at: Mapped[datetime | None] = mapped_column(default=None)
     found: Mapped[bool] = mapped_column(Boolean, default=True)
+    # The catalog (stock screen). ``quantity`` is None when the store keeps no stock for it.
+    code: Mapped[str | None] = mapped_column(String(120), default=None)
+    quantity: Mapped[int | None] = mapped_column(Integer, default=None)
+    # Stock variants: [{"code", "title", "free"}].
+    variants: Mapped[list[Any] | None] = mapped_column(default=None)
+    visible: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    # Seen in the latest complete reading of the catalog (or in the one under way).
+    listed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    stock_read_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class WorkSession(Base):

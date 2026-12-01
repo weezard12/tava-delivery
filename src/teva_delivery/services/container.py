@@ -13,6 +13,7 @@ from .packing import Packing
 from .presenter import Presenter
 from .printing import Printing
 from .shipments import Shipments
+from .stock import Stock
 from .sync import Sync
 from .voice import Voice
 from .work import Work
@@ -31,6 +32,7 @@ class Services:
     work: Work
     voice: Voice
     sync: Sync
+    stock: Stock
     duplicates: Duplicates
     aliases: Aliases
     overview: Overview
@@ -47,6 +49,7 @@ def build_services(context: Context) -> Services:
     work = Work(context, completion, presenter, packing, printing)
     voice = Voice(context, work, presenter)
     sync = Sync(context)
+    stock = Stock(context, sync)
     settings = context.settings
     worker = Worker(
         context,
@@ -62,6 +65,12 @@ def build_services(context: Context) -> Services:
                 "konimbo.import",
                 settings.sync_interval_seconds,
                 sync.run,
+                when=lambda: context.serving(),
+            ),
+            Task(
+                "konimbo.stock",
+                settings.stock_sync_minutes * 60,
+                stock.read,
                 when=lambda: context.serving(),
             ),
             Task(
@@ -85,6 +94,7 @@ def build_services(context: Context) -> Services:
         work=work,
         voice=voice,
         sync=sync,
+        stock=stock,
         duplicates=Duplicates(context),
         aliases=Aliases(context),
         overview=Overview(context, sync),
