@@ -61,14 +61,16 @@ async def http_error(request: Request, error: Exception) -> JSONResponse:
 
 
 async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
-    current = request.scope.get("state", {}).get("request_id")
-    # This runs after the request middleware has finished, so pass the ID explicitly.
+    state = request.scope.get("state", {})
+    current = state.get("request_id")
+    # This runs after the request middleware has finished, so pass the ID and mode explicitly.
+    # The exception is logged as its type and frames, never its text (core/logging.py).
     logger.error(
         "Unhandled error on %s %s",
         request.method,
         request.url.path,
         exc_info=error,
-        extra={"request_id": current},
+        extra={"request_id": current, "store": state.get("store")},
     )
     response = problem("internal_error", 500)
     if current:

@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from ..core.logging import store
 from ..domain.enums import ACTIVE_JOB_STATES, JobKind, JobState
 from ..persistence.models import ActionRequest, Job, Utterance
 from .context import Context
@@ -62,6 +63,8 @@ class Worker:
             self._thread = None
 
     def _loop(self) -> None:
+        # Every line this thread logs names its mode.
+        store.set(self.context.store_kind)
         while not self._stop.is_set():
             try:
                 worked = self.run_once()
@@ -176,7 +179,9 @@ class Worker:
         try:
             handler(job_id)
         except Exception:
-            logger.exception("A job failed unexpectedly", extra={"event": {"job": job_id}})
+            logger.exception(
+                "A job failed unexpectedly", extra={"event": {"job": job_id, "kind": kind}}
+            )
             self._release(job_id)
 
     def _release(self, job_id: int) -> None:

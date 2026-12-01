@@ -12,7 +12,8 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
 
 ## Layout
 
-- `src/teva_delivery/core/` - settings (`TEVA_*`, `config.py`), logging, the clock.
+- `src/teva_delivery/core/` - settings (`TEVA_*`, `config.py`), logging, the log book (what
+  the admins' log screen reads, `logbook.py`), the clock.
 - `src/teva_delivery/domain/` - pure rules, no I/O: the Hebrew parser (`hebrew/`), notes,
   addresses, duplicates, packing transitions, error codes with their Hebrew messages
   (`errors.py`), provider ports (`ports.py`).
@@ -24,7 +25,8 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
   `container.py`, which wires them, `stores.py`: the three Konimbo modes (the mock store,
   safe mode, normal mode), each with its own database and services, and the one the screens
   serve, and `confirmation.py`: normal mode's confirmation before a write to the real store.
-- `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`),
+- `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`,
+  `logs.py`),
   dependencies (sign-in), error handlers, the request-ID middleware.
 - `src/teva_delivery/mock_konimbo/` - a mock Konimbo store for tests and trials (its own
   process, `python -m teva_delivery.mock_konimbo`); the service never imports it.
@@ -74,8 +76,10 @@ SQLite and PostgreSQL.
   confirms. Tests never call a live service.
 - **Never log or expose sensitive content.** Logs carry request IDs, job and order IDs, codes and
   counts. Never customer names, phones, addresses, e-mails, tokens, cookies, label links, voice
-  audio or provider error bodies. Secrets are `SecretStr`. The AI sees product names,
-  quantities and masked notes only.
+  audio or provider error bodies. An exception is logged as its type and frames, never its text
+  (a database error's text holds the SQL parameters): log it with `exc_info` and let
+  `core/logging.py` describe it. Admins read the same records on the log screen. Secrets are
+  `SecretStr`. The AI sees product names, quantities and masked notes only.
 - **Never commit a secret.** Keys reach the service through `deploy/runtime.env` (git ignores
   it), written from the `RUNTIME_ENV` secret in CI.
 - **Errors that reach a person carry a code** (`ServiceError(code)`, defined in

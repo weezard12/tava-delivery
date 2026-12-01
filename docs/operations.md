@@ -202,3 +202,27 @@ By hand:
 - **Retention.** Voice transcripts are deleted after `voice_transcript_days`; stored action
   answers after two days. Orders, events and the audit log are kept.
 - **Logs** are JSON lines with a request ID, never customer details or secrets.
+
+## The log screen
+
+Admins read the service's recent log on the warehouse's log screen ("יומן מערכת", from the
+settings page), served by `GET /api/v1/logs` (admin only): newest first, by level
+(`INFO`, `WARNING`, `ERROR`), by request ID, by a word, and older pages with `before`.
+
+- **What an entry holds.** The time, level, logger, message, the request ID, the mode whose
+  work wrote it (`konimbo`, `safe`, `mock` or `demo`), the structured fields (order and job
+  IDs, codes, counts, the HTTP status Konimbo answered) and, for an error, its type and where it
+  happened: each frame's file, line, function and line of code. A database error adds what names
+  only the schema: the driver's error, the SQLSTATE, the table, column and constraint.
+- **What it never holds.** An exception's text. A database error's text has the statement's
+  parameters, that is, the customer's name, address and notes; a provider's error has its
+  answer. The same rule applies to the container's log (`docker logs`), so an entry can be
+  copied from the screen and sent on as it is.
+- **Where it is kept.** The last 5,000 entries in memory, and every entry in
+  `<data_dir>/logs/teva-delivery.jsonl` (the `delivery-data` volume), rotated at 2 MB with four
+  older files, so the screen shows what happened before a restart (`TEVA_LOG_DIR` moves the
+  folder). If the folder cannot be written, the screen says so and keeps memory only.
+- **Following a failure.** An error answer carries `X-Request-ID`, and every entry of that
+  request has it: the screen shows them together. The import logs each run's outcome and
+  counts, each order it could not save, and each error answer from Konimbo (status and
+  endpoint, never the URL: the API key is in it).

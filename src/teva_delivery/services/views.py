@@ -271,6 +271,8 @@ class SyncRunView(BaseModel):
     finished_at: datetime | None
     outcome: str
     error: str | None
+    # The Hebrew text of ``error``, for the screen.
+    error_message: str | None = None
     counts: dict[str, Any]
 
 

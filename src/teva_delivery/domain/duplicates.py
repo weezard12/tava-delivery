@@ -35,7 +35,8 @@ def phone_key(value: str | None) -> str | None:
     digits = re.sub(r"\D", "", value)
     if digits.startswith("972"):
         digits = "0" + digits[3:]
-    return digits if len(digits) >= 9 else None
+    # A field with several numbers in it keeps the first 30 digits (orders.phone_key).
+    return digits[:30] if len(digits) >= 9 else None
 
 
 def email_key(value: str | None) -> str | None:

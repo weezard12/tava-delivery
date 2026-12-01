@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from .. import __version__
 from ..domain.enums import ACTIVE_JOB_STATES, CATEGORY_LABELS, JobState
-from ..domain.errors import ProviderError, ServiceError
+from ..domain.errors import ProviderError, ServiceError, message_for
 from ..domain.hebrew.commands import HelpText
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
@@ -44,6 +44,7 @@ def run_view(row: SyncRun) -> SyncRunView:
         finished_at=row.finished_at,
         outcome=row.outcome,
         error=row.error,
+        error_message=message_for(row.error) if row.error else None,
         counts=dict(row.counts),
     )
 
