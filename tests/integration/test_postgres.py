@@ -135,6 +135,6 @@ def test_the_stock_screen_on_postgresql(postgres: Services, clock: ManualClock) 
     assert again is not None and again.outcome == "succeeded"
     view = postgres.stock.view()
     assert len(view.products) == 12 and all(entry.in_catalog for entry in view.products)
-    assert (view.products_short, view.units_missing) == (3, 5)
+    assert (view.products_sold_out, view.awaiting_orders) == (2, 0)
     gift = next(entry for entry in view.products if entry.item_id == "1011")
     assert [variant.code for variant in gift.variants] == ["GIFT-S", "GIFT-L"]

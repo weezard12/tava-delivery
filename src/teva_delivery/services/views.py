@@ -289,31 +289,31 @@ class StockVariantView(BaseModel):
     title: str | None
     free: int | None
     needed: int
-    missing: int | None
+    sold_out: bool
 
 
 class StockProductView(BaseModel):
-    """One product on the stock screen: the store's stock next to what open orders need."""
+    """One product on the stock screen: the store's stock, and what open orders still need."""
 
     item_id: str | None
     title: str
     code: str | None
     image_url: str | None
-    # The store's stock (simple stock). None: the store keeps no number for it, or it was not
-    # read (``in_catalog`` False).
+    # The store's stock (simple stock): what is left to sell, with every order already taken
+    # off. None: the store keeps no number for it, or it was not read (``in_catalog`` False).
     quantity: int | None
     variants: list[StockVariantView]
     in_catalog: bool
     visible: bool | None
-    # Units the open orders still need from the shelf (ordered, not yet in a box).
+    # Units the open orders still need from the shelf (ordered, not yet in a box). Konimbo
+    # took them off ``quantity`` when the orders were placed.
     needed: int
     orders: int
     awaiting_orders: int
     # Units packers reported missing.
     reported_missing: int
-    # What is missing, by the rule in ``StockView.counts_open_orders``; None when the stock
-    # is not known.
-    missing: int | None
+    # The stock is at zero or below: of the product, or of one of its variants.
+    sold_out: bool
 
 
 class StockReadView(BaseModel):
@@ -329,11 +329,9 @@ class StockReadView(BaseModel):
 
 class StockView(BaseModel):
     can_read: bool
-    counts_open_orders: bool
     read: StockReadView
     products: list[StockProductView]
-    products_short: int
-    units_missing: int
+    products_sold_out: int
     awaiting_orders: int
 
 

@@ -141,10 +141,8 @@ class Settings(BaseSettings):
     product_images: bool = True
     product_image_fetches_per_sync: int = Field(default=10, ge=0, le=50)
     # The stock screen: how often the catalog is read (0 turns it off; a page of 20 products
-    # per request, only while the budget keeps room for the import), and whether Konimbo's
-    # stock already has the open orders taken off (a default the settings screen changes).
+    # per request, only while the budget keeps room for the import).
     stock_sync_minutes: float = Field(default=10, ge=0, le=1440)
-    stock_counts_open_orders: bool = False
 
     # Cargo, the courier (API v2, the one Cargo's own plugins use).
     cargo_token: SecretStr = SecretStr("")

@@ -79,8 +79,8 @@ screen shows the details.
 ## Stock
 
 The stock screen (`GET /api/v1/stock`, any employee) lists the store's products with their
-stock, next to what the open orders still need, and what is missing. Nothing on it writes to
-the store, in any mode.
+stock, what is sold out, and what the open orders still need. Nothing on it writes to the
+store, in any mode, and packing never changes the stock.
 
 - **Reading the catalog.** Every `stock_sync_minutes` (default 10; 0 turns it off) the worker
   of the mode on the screens reads the next pages of `GET /items`, 20 products a page, at most
@@ -99,11 +99,13 @@ the store, in any mode.
   in a box yet, how many orders need it, how many of them wait for stock, and the units
   packers reported missing. An upgrade line with a stock code (`inventory_code`) counts for
   that variant. A line without a product ID joins the catalog product with its SKU.
-- **What is missing.** Konimbo's documentation does not say whether its stock already has the
-  open orders taken off. The warehouse setting `stock_counts_open_orders` (default
-  `TEVA_STOCK_COUNTS_OPEN_ORDERS`, false) says which: false, the stock is what is on the shelf
-  and the missing units are what the open orders need beyond it; true, Konimbo took each
-  order off already and the missing units are how far the stock went below zero.
+- **What the stock means.** Konimbo lowers a product's stock when a customer places an
+  order, and only then, and lets customers order only what is in stock (the store owner's
+  account, 2026-12-01; the API documentation does not say). So the stock is what is left to
+  sell: every open order is already taken off it, and the screen shows it as Konimbo gives
+  it. A product is sold out when its stock, or one of its variants' stock, is at zero or
+  below; sold-out products come first, then those whose orders wait for stock or that packers
+  could not find.
 
 ## Rate budget
 

@@ -1,7 +1,7 @@
-"""The stock screen: the store's catalog and its stock, next to what the open orders need.
+"""The stock screen: the store's catalog and its stock, and what the open orders still need.
 
-The demo store's invented stock leaves three products short of what its orders need: 1003
-(3 ordered, none in stock), 1005 (2 ordered, 1 in stock) and 1007 (3 ordered, 2 in stock).
+Konimbo's stock already has every order taken off. In the demo store's invented stock two
+products are sold out: 1003 (none left, 3 units still to pack) and the large size of 1011.
 """
 
 import logging
@@ -20,12 +20,12 @@ from teva_delivery.persistence.models import RuntimeSetting, SyncRun
 from teva_delivery.providers import demo
 from teva_delivery.services.container import Services
 from teva_delivery.services.context import Providers
-from teva_delivery.services.stock import PAGES_PER_RUN, REQUEST_RESERVE, RUN_KIND, shortfall
+from teva_delivery.services.stock import PAGES_PER_RUN, REQUEST_RESERVE, RUN_KIND, sold_out
 from teva_delivery.services.sync import STORE_KEY
 from teva_delivery.services.views import StockProductView, StockView
 
 from ..fakes import CatalogStore
-from ..support import ADMIN, DANA, act, build, make_settings, settle
+from ..support import DANA, act, build, make_settings, settle
 
 
 @pytest.fixture
@@ -49,50 +49,53 @@ def catalog(tmp_path: Path, clock: ManualClock) -> Iterator[tuple[Services, Cata
     services.context.db.dispose()
 
 
-def test_the_stock_screen_shows_what_each_product_is_missing(imported: Services) -> None:
+def test_the_stock_screen_shows_what_is_sold_out(imported: Services) -> None:
     run = imported.stock.read()
     assert run is not None
     assert (run.kind, run.outcome, run.error) == (RUN_KIND, "succeeded", None)
     assert run.counts == {"pages": 1, "products": 12}
     view = imported.stock.view()
-    assert view.can_read and not view.counts_open_orders
+    assert view.can_read
     assert not view.read.in_progress and view.read.completed_at is not None
     assert (view.read.products_read, view.read.total) == (12, 12)
-    # The shortest first: what is missing, then what is needed.
+    # Sold out first. The stock is Konimbo's as it is: the open orders are already off it.
     shown = [
-        (entry.item_id, entry.needed, entry.quantity, entry.missing) for entry in view.products
+        (entry.item_id, entry.sold_out, entry.quantity, entry.needed) for entry in view.products
     ]
-    assert shown[:3] == [("1003", 3, 0, 3), ("1007", 3, 2, 1), ("1005", 2, 1, 1)]
-    assert (view.products_short, view.units_missing) == (3, 5)
+    assert shown[:2] == [("1003", True, 0, 3), ("1011", True, None, 0)]
+    assert not any(entry.sold_out for entry in view.products[2:])
+    assert (view.products_sold_out, view.awaiting_orders) == (2, 0)
     enough = product(view, "1002")
-    assert (enough.needed, enough.quantity, enough.missing, enough.orders) == (5, 12, 0, 3)
+    assert (enough.needed, enough.quantity, enough.sold_out, enough.orders) == (5, 12, False, 3)
     assert enough.title == "סבון זית טבעי" and enough.code == "SOAP-OLV" and enough.in_catalog
     # In the catalog, ordered by nobody.
     brush = product(view, "1012")
-    assert (brush.needed, brush.quantity, brush.missing, brush.orders) == (0, 7, 0, 0)
-    # Stock kept per variant.
+    assert (brush.needed, brush.quantity, brush.sold_out, brush.orders) == (0, 7, False, 0)
+    # Stock kept per variant: one sold-out size is enough.
     gift = product(view, "1011")
-    assert gift.quantity is None and gift.missing == 0
-    assert [(variant.code, variant.title, variant.free) for variant in gift.variants] == [
-        ("GIFT-S", "גודל: קטן", 4),
-        ("GIFT-L", "גודל: גדול", 0),
+    assert gift.quantity is None
+    shown_variants = [
+        (variant.code, variant.title, variant.free, variant.sold_out) for variant in gift.variants
+    ]
+    assert shown_variants == [
+        ("GIFT-S", "גודל: קטן", 4, False),
+        ("GIFT-L", "גודל: גדול", 0, True),
     ]
 
 
-def test_konimbo_stock_that_already_counts_the_orders(
+def test_stock_below_zero_comes_first_and_a_stock_not_kept_never_runs_out(
     imported: Services, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(demo.STOCK, "1003", -2)
+    monkeypatch.setitem(demo.STOCK, "1007", -2)
+    monkeypatch.setitem(demo.STOCK, "1003", None)
     imported.stock.read()
-    imported.overview.update_settings(ADMIN, {"stock_counts_open_orders": True})
     view = imported.stock.view()
-    assert view.counts_open_orders
-    # Only what went below zero is missing: the open orders were already taken off.
-    assert [(entry.item_id, entry.missing) for entry in view.products if entry.missing] == [
-        ("1003", 2)
+    assert [(entry.item_id, entry.quantity) for entry in view.products if entry.sold_out] == [
+        ("1007", -2),
+        ("1011", None),
     ]
-    assert shortfall(None, 4, counts_open_orders=True) is None
-    assert shortfall(5, 4, counts_open_orders=False) == 0
+    assert product(view, "1003").quantity is None and not product(view, "1003").sold_out
+    assert (sold_out(None), sold_out(1), sold_out(0), sold_out(-1)) == (False, False, True, True)
 
 
 def test_packed_units_are_no_longer_needed_and_missing_ones_are_shown(
@@ -122,9 +125,9 @@ def test_an_ordered_product_the_catalog_has_not_given_yet(imported: Services) ->
     assert view.read.completed_at is None and view.read.last_run is None
     ordered = product(view, "1003")
     assert not ordered.in_catalog
-    assert (ordered.needed, ordered.quantity, ordered.missing) == (3, None, None)
+    assert (ordered.needed, ordered.quantity, ordered.sold_out) == (3, None, False)
     assert ordered.title == demo.PRODUCTS["1003"][0]
-    assert view.products_short == 0
+    assert view.products_sold_out == 0
 
 
 def test_a_large_catalog_is_read_over_a_few_runs_within_the_budget(

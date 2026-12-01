@@ -44,8 +44,9 @@ PRODUCTS: dict[str, tuple[str, str]] = {
     "1010": ("שמפו מוצק רוזמרין", "SHMP-RSM"),
 }
 
-# Invented stock, so the stock screen has something to show: some products run short.
-STOCK: dict[str, int] = {
+# Invented stock left to sell (Konimbo takes each order off), so the stock screen has something
+# to show: 1003 is sold out. None: a stock the store does not keep.
+STOCK: dict[str, int | None] = {
     "1001": 3,
     "1002": 12,
     "1003": 0,

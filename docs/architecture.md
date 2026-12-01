@@ -27,8 +27,9 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
 - `services/`: the use cases. `work` (queue, claiming, navigation), `packing` (actions),
   `voice`, `completion` (what happens after packing), `shipments`, `printing`, `jobs` (Konimbo
   writes and finding the shipment number), `sync` (the import), `stock` (the stock screen:
-  the catalog read a few pages at a time, and what the open orders need), `duplicates`, `aliases`,
-  `overview` (readiness, settings), `worker` (the outbox runner), `stores` and `confirmation`.
+  the catalog read a few pages at a time, what is sold out, and what the open orders need),
+  `duplicates`, `aliases`, `overview` (readiness, settings), `worker` (the outbox runner),
+  `stores` and `confirmation`.
   In live mode up to three stores run side by side, the modes an admin chooses between: the
   mock Konimbo store (`TEVA_KONIMBO_MOCK_URL`), safe mode (the real Konimbo through a
   read-only client) and normal mode. Each has its own database, providers, services and

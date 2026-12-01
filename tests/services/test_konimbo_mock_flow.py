@@ -169,7 +169,7 @@ def test_the_stock_screen_reads_the_mock_catalog_through_the_real_client(
         {"pages": 1, "products": 12},
     )
     view = live.stock.view()
-    assert (len(view.products), view.products_short) == (12, 3)
+    assert (len(view.products), view.products_sold_out) == (12, 2)
     assert view.read.total == 12 and not view.read.in_progress
 
 

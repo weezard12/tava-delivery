@@ -192,17 +192,15 @@ def test_everyone_sees_the_stock_and_admins_read_it_again(client: TestClient) ->
     read = client.post("/api/v1/stock/refresh", headers=headers(ADMIN_TOKEN)).json()
     assert read["read"]["completed_at"] and read["read"]["last_run"]["outcome"] == "succeeded"
     first = read["products"][0]
-    assert (first["item_id"], first["needed"], first["quantity"], first["missing"]) == (
+    assert (first["item_id"], first["sold_out"], first["quantity"], first["needed"]) == (
         "1003",
-        3,
+        True,
         0,
         3,
     )
-    assert (read["products_short"], read["units_missing"]) == (3, 5)
+    assert (read["products_sold_out"], read["awaiting_orders"]) == (2, 0)
     # No customer detail on the stock screen.
     assert "דנה כהן" not in str(read) and "050-" not in str(read)
-    settings = client.get("/api/v1/settings", headers=headers()).json()
-    assert settings["config"]["stock_counts_open_orders"] is False
 
 
 def test_live_updates(client: TestClient) -> None:

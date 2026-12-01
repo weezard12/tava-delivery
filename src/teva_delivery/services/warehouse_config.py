@@ -61,10 +61,6 @@ class WarehouseConfig(BaseModel):
     auto_print: bool = False
     require_label_print: bool = True
     label_printer_id: str = Field(default="", max_length=128)
-    # The stock screen: whether Konimbo's stock already has the open orders taken off. Then
-    # what is missing is how far it went below zero; otherwise it is what the open orders
-    # need beyond it.
-    stock_counts_open_orders: bool = False
 
     @field_validator("status_regular", "paid_statuses", "failed_payment_statuses", mode="before")
     @classmethod
@@ -134,7 +130,6 @@ class WarehouseConfig(BaseModel):
             auto_print=settings.auto_print,
             require_label_print=settings.require_label_print,
             label_printer_id=settings.label_printer_id or (DEMO_PRINTER_ID if demo else ""),
-            stock_counts_open_orders=settings.stock_counts_open_orders,
         )
 
     # Derived lookups.

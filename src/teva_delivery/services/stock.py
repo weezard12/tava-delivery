@@ -1,15 +1,14 @@
-"""The stock screen: the store's catalog and its stock, next to what the open orders need.
+"""The stock screen: the store's catalog and its stock, and what the open orders still need.
 
 The catalog is read with Konimbo's documented product listing (``GET /items``, 20 products a
 page), a few pages at a time, only while the request budget keeps room for the import and
 the writes, so a large catalog is read over a few runs. Only the mode the screens serve
 reads (safe and normal mode share one token). Nothing here writes to the store.
 
-What is missing depends on what Konimbo's stock means, which its documentation does not say
-(``WarehouseConfig.stock_counts_open_orders``): when the stock is the shelf count, an open
-order still needs its units from it, so the missing units are what the open orders need
-beyond the stock; when Konimbo already took each order off, they are how far the stock went
-below zero.
+Konimbo lowers a product's stock when a customer places an order, and only then, and lets
+customers order only what is in stock. So the stock is what is left to sell: every open
+order is already taken off it, and packing never changes it. A product is sold out when its
+stock, or a variant's, is at zero or below.
 """
 
 import logging
@@ -96,13 +95,9 @@ class Demand:
     sku: str | None = None
 
 
-def shortfall(stock: int | None, needed: int, *, counts_open_orders: bool) -> int | None:
-    """The units missing, or None when the stock is not known."""
-    if stock is None:
-        return None
-    if counts_open_orders:
-        return max(-stock, 0)
-    return max(needed - stock, 0)
+def sold_out(stock: int | None) -> bool:
+    """Nothing left to sell. A stock the store does not keep (None) never runs out."""
+    return stock is not None and stock <= 0
 
 
 class Stock:
@@ -250,7 +245,6 @@ class Stock:
 
     def view(self) -> StockView:
         context = self.context
-        counts_open_orders = context.config().stock_counts_open_orders
         with context.db.session() as session:
             state = self._state(session)
             last = session.scalars(
@@ -291,7 +285,7 @@ class Stock:
             if item_id is not None:
                 _merge(by_item[item_id], by_item.pop(key))
         products = [
-            self._product(row, by_item.pop(row.item_id, None), by_variant, counts_open_orders)
+            self._product(row, by_item.pop(row.item_id, None), by_variant)
             for row in catalog
             if row.listed or row.item_id in by_item
         ]
@@ -311,13 +305,16 @@ class Stock:
                     orders=len(demand.fulfillments),
                     awaiting_orders=len(demand.awaiting),
                     reported_missing=demand.reported_missing,
-                    missing=None,
+                    sold_out=False,
                 )
             )
+        # Sold out first (the lowest stock first), then what waits for stock or was not found.
         products.sort(
             key=lambda product: (
-                -(product.missing or 0),
+                not product.sold_out,
+                product.quantity if product.sold_out and product.quantity is not None else 0,
                 -product.awaiting_orders,
+                -product.reported_missing,
                 -product.needed,
                 product.title,
             )
@@ -325,7 +322,6 @@ class Stock:
         reads = context.providers.store is not None and context.settings.stock_sync_minutes > 0
         return StockView(
             can_read=reads,
-            counts_open_orders=counts_open_orders,
             read=StockReadView(
                 started_at=state.started_at,
                 completed_at=state.completed_at,
@@ -335,8 +331,7 @@ class Stock:
                 last_run=last_run,
             ),
             products=products,
-            products_short=sum(1 for product in products if (product.missing or 0) > 0),
-            units_missing=sum(product.missing or 0 for product in products),
+            products_sold_out=sum(1 for product in products if product.sold_out),
             awaiting_orders=len(awaiting_total),
         )
 
@@ -345,7 +340,6 @@ class Stock:
         row: Product,
         demand: Demand | None,
         by_variant: dict[str, Demand],
-        counts_open_orders: bool,
     ) -> StockProductView:
         demand = demand or Demand()
         variants: list[StockVariantView] = []
@@ -364,17 +358,16 @@ class Stock:
                     title=title if isinstance(title, str) else None,
                     free=free,
                     needed=needed,
-                    missing=shortfall(free, needed, counts_open_orders=counts_open_orders),
+                    sold_out=sold_out(free),
                 )
             )
-        if variants:
-            # The stock is kept per variant: what is missing is the variants' missing units.
-            known = [variant.missing for variant in variants if variant.missing is not None]
-            missing = sum(known) if known else None
-        else:
-            missing = shortfall(row.quantity, demand.needed, counts_open_orders=counts_open_orders)
         if not row.listed:
-            missing = None
+            out = False
+        elif variants:
+            # The stock is kept per variant: one sold-out variant is enough to restock.
+            out = any(variant.sold_out for variant in variants)
+        else:
+            out = sold_out(row.quantity)
         return StockProductView(
             item_id=row.item_id,
             title=row.title or demand.title or "מוצר",
@@ -388,7 +381,7 @@ class Stock:
             orders=len(demand.fulfillments),
             awaiting_orders=len(demand.awaiting),
             reported_missing=demand.reported_missing,
-            missing=missing,
+            sold_out=out,
         )
 
 
