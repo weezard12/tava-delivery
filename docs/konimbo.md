@@ -177,7 +177,7 @@ test mode until `TEVA_KONIMBO_WRITES=true`.
 ## The mock store
 
 `teva_delivery.mock_konimbo` is a small HTTP service that answers the five calls above, and
-nothing else, with invented orders kept in a JSON file. In live mode the service runs it next
+nothing else but its own reset (below), with invented orders kept in a JSON file. In live mode the service runs it next
 to Konimbo (`TEVA_KONIMBO_MOCK_URL`), end to end through the real Konimbo client: the import
 with its paging and rate headers, the status writes, their read-back, and the shipment number.
 No real order is read or written. Its writes are always on, and it never reaches Cargo or the
@@ -200,14 +200,44 @@ customer's.
   them short of what the orders need, and a product with stock variants. The mock store never reaches Cargo, so the label step is skipped and
   the order goes straight to awaiting pickup.
 
+**Starting over, from the settings screen.** In mock mode an admin can throw the mock store's
+orders away and have new ones made as they ask (`POST /api/v1/store/mock/reset`, admins only,
+`domain/mock_orders.py`):
+
+| Option | What it sets | Default |
+| --- | --- | --- |
+| `demo_orders` | keep the fixed demo orders (20001 and up) | yes |
+| `regular`, `self_pickup`, `urgent`, `pickup_points`, `consolidation`, `awaiting_inventory` | how many new orders of each kind (300 at most in all) | 10, 2, 3, 3, 1, 0 |
+| `min_items`, `max_items` | products per order (1 to 10) | 1 to 4 |
+| `max_quantity` | units of each product, at most (1 to 20) | 3 |
+| `packing_notes`, `delivery_notes` | the share of orders with a packing or a delivery note, in percent | 40, 30 |
+| `duplicates` | orders placed twice by the same customer a few minutes apart, for the duplicate review | 0 |
+| `seed` | the same number makes the same orders again; empty makes new ones each time | empty |
+
+The new orders are numbered from 30001 again. Each kind is placed in the status the mock mode's
+settings give its category, so renamed statuses still land in the right queue; self pickup is a
+regular order shipped by self pickup. Every customer has a phone and an e-mail of their own, so
+only the duplicates asked for look like duplicates.
+
+Because the numbers start again, the mock mode's database forgets the old orders with them: their
+packing, jobs, shipments, prints, duplicate reviews and transcripts (`services/mock_reset.py`).
+Its settings, the statuses it learned, product nicknames, the catalog, the import history and
+the audit log stay. The mock mode's worker waits meanwhile. When the screens serve the mock store
+the import runs at once, and every screen refetches. The service calls the mock's own
+`POST /v1/mock/reset` (`providers/mock_admin.py`), with the token in the body; Konimbo has
+nothing like it, and neither Konimbo mode can be reset.
+
 ```bash
 KONIMBO_MOCK_TOKEN=any-value python -m teva_delivery.mock_konimbo serve --port 8100
 python -m teva_delivery.mock_konimbo add 3                 # three new orders, as from the site
 python -m teva_delivery.mock_konimbo add --status "מיוחדים דחופים"
 python -m teva_delivery.mock_konimbo list                  # every order and its status
 python -m teva_delivery.mock_konimbo show 20001            # what the warehouse wrote on it
-python -m teva_delivery.mock_konimbo reset --extra 10      # start over
+python -m teva_delivery.mock_konimbo reset --extra 10      # start over (the store only)
 ```
+
+`reset` on the command line starts the store over but leaves the mock mode's database as it is,
+with the packing of the old orders whose numbers come back; prefer the settings screen.
 
 The orders live in `KONIMBO_MOCK_DATA` (by default `$TEVA_DATA_DIR/konimbo-mock.json`); the
 commands and the server change it under a lock, side by side. `docs/operations.md` shows how a

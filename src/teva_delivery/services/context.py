@@ -6,7 +6,14 @@ from datetime import datetime
 
 from ..core.clock import Clock, utc_now
 from ..core.config import Settings, StoreKind
-from ..domain.ports import Carrier, Interpreter, LabelPrinter, OrderStore, Transcriber
+from ..domain.ports import (
+    Carrier,
+    Interpreter,
+    LabelPrinter,
+    MockStoreReset,
+    OrderStore,
+    Transcriber,
+)
 from ..persistence.database import Database
 from .events import EventBus
 from .warehouse_config import RuntimeConfig, WarehouseConfig
@@ -19,6 +26,8 @@ class Providers:
     printer: LabelPrinter | None = None
     transcriber: Transcriber | None = None
     interpreter: Interpreter | None = None
+    # The mock store only: its own reset, which Konimbo has no counterpart for.
+    mock_reset: MockStoreReset | None = None
 
 
 @dataclass(slots=True)

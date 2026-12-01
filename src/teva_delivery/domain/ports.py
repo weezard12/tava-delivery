@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any, Literal, Protocol
 
 from .enums import LineKind
+from .mock_orders import MockOrderOptions, MockResetResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,3 +266,11 @@ class Interpreter(Protocol):
 
 
 type ProviderMode = Literal["demo", "live", "off"]
+
+
+class MockStoreReset(Protocol):
+    """The mock Konimbo store's own reset (never the real Konimbo's)."""
+
+    def reset(self, options: MockOrderOptions) -> MockResetResult:
+        """Throw the mock's orders away and make new ones. Raises ``ProviderError``."""
+        ...

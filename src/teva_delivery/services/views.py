@@ -345,6 +345,18 @@ class Readiness(BaseModel):
     note: str | None = None
 
 
+class MockResetView(BaseModel):
+    """What a reset of the mock store made, and the import that followed it."""
+
+    orders: int
+    first: str | None
+    last: str | None
+    # Orders of the old set the mock mode's database forgot.
+    forgotten: int
+    # None when the screens serve another mode: the mock imports when it is chosen.
+    sync: SyncRunView | None = None
+
+
 class StoreChoice(BaseModel):
     """One of the modes an admin chooses between on the settings screen."""
 

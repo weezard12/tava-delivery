@@ -8,6 +8,10 @@
 
 The token is checked on every call (query or body), and the answers carry Konimbo's rate
 headers, counted over a sliding ten minutes, so the client's budget runs as it would.
+
+One call is the mock's own, not Konimbo's: ``POST /v1/mock/reset`` with ``{"token", "options"}``
+throws the orders away and makes new ones as the options say (``providers/mock_admin.py``), for
+the reset on the warehouse settings screen.
 """
 
 import hmac
@@ -20,8 +24,10 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from ..domain.mock_orders import MockOrderOptions, MockResetResult
 from .store import MockStore
 
 WINDOW_SECONDS = 600
@@ -176,6 +182,29 @@ def create_app(
         if order is None:
             return answer({"error": "Not found"}, 404, headers=headers)
         return answer(_fields(order, request.query_params.get("attributes")), headers=headers)
+
+    @app.post("/v1/mock/reset")
+    async def reset(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        headers = admitted(request, body.get("token") if isinstance(body, dict) else None)
+        if isinstance(headers, JSONResponse):
+            return headers
+        try:
+            options = MockOrderOptions.model_validate(
+                body.get("options") if isinstance(body, dict) else None
+            )
+        except ValidationError:
+            return answer({"error": "Unprocessable"}, 422, headers=headers)
+        orders = await run_in_threadpool(store.reset_with, options)
+        result = MockResetResult(
+            orders=len(orders),
+            first=orders[0] if orders else None,
+            last=orders[-1] if orders else None,
+        )
+        return answer(result.model_dump(), headers=headers)
 
     @app.get("/v1/items")
     def list_items(request: Request) -> JSONResponse:

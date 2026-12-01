@@ -4,12 +4,14 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from ...domain.mock_orders import MockOrderOptions
 from ...services.overview import SettingsView
 from ...services.views import (
     AliasView,
     DuplicateReviewView,
     FulfillmentView,
     InfoView,
+    MockResetView,
     SyncRunView,
     SyncView,
 )
@@ -30,6 +32,14 @@ def switch_store(stores: StoresDep, actor: Admin, body: StoreBody) -> InfoView:
     """Serve the mock store, safe mode or normal mode on every screen (admins). Normal mode
     needs the Konimbo token; each of its writes to the store still waits for a confirmation."""
     return stores.switch(actor, body.store)
+
+
+@router.post("/store/mock/reset")
+def reset_mock_store(stores: StoresDep, actor: Admin, body: MockOrderOptions) -> MockResetView:
+    """Start the mock Konimbo store over with new invented orders, made as the options say
+    (admins). The mock mode's packing of the old orders is forgotten; the real store is never
+    touched."""
+    return stores.reset_mock(actor, body)
 
 
 # Shipments.

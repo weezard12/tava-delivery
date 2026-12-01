@@ -11,21 +11,28 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from teva_delivery.app import refuse_another_store
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import Settings
-from teva_delivery.domain.enums import Action, FulfillmentState
+from teva_delivery.domain.enums import Action, Category, FulfillmentState
+from teva_delivery.domain.errors import ServiceError
+from teva_delivery.domain.mock_orders import MockOrderOptions
 from teva_delivery.mock_konimbo.app import create_app
 from teva_delivery.mock_konimbo.store import CARGO_USERNAME, FIRST_SHIPMENT, MockStore
 from teva_delivery.persistence.database import Database
+from teva_delivery.persistence.models import AuditEvent, Job, Order, PackingEvent
 from teva_delivery.providers.demo import cargo_comment
 from teva_delivery.providers.factory import build_mock_providers, close_providers
 from teva_delivery.providers.konimbo import KonimboClient
+from teva_delivery.providers.mock_admin import MockStoreAdmin
 from teva_delivery.services.container import Services, build_services
 from teva_delivery.services.context import Context, Providers
+from teva_delivery.services.mock_reset import reset_mock, unaccounted_tables
 
 from ..support import (
+    ADMIN,
     DANA,
     MOCK_TOKEN,
     MOCK_URL,
@@ -201,3 +208,66 @@ def test_a_database_of_mock_orders_never_serves_konimbo(
 
     # The mock store's side carries on with it.
     assert live.sync.run().outcome == "succeeded"
+
+
+def test_a_reset_starts_the_mock_over_and_forgets_the_old_packing(
+    live: Services, mock: MockStore, clock: ManualClock
+) -> None:
+    live.overview.update_settings(ADMIN, {"status_urgent": "דחוף מאוד"})
+    live.sync.run()
+    view = live.work.next(DANA).fulfillment
+    assert view is not None
+    pack_everything(live, DANA, view)
+    act(live, DANA, view.id, Action.COMPLETE_ORDER)
+    with live.context.db.session() as session:
+        assert session.scalars(select(Job)).first() is not None
+
+    live.context.providers.mock_reset = MockStoreAdmin(
+        MOCK_TOKEN,
+        base_url=live.context.settings.konimbo_mock_base_url,
+        transport=app_transport(create_app(mock, MOCK_TOKEN)),
+    )
+    options = MockOrderOptions(
+        demo_orders=False,
+        regular=3,
+        self_pickup=0,
+        urgent=2,
+        pickup_points=0,
+        consolidation=0,
+        duplicates=1,
+        seed=4,
+    )
+    result = reset_mock(live, ADMIN, options)
+    assert (result.orders, result.first, result.last) == (6, "30001", "30006")
+    assert result.forgotten > 0
+    assert result.sync is not None and result.sync.outcome == "succeeded"
+    assert result.sync.counts["created"] == 6
+
+    # The urgent orders were placed in the mock mode's own urgent status.
+    assert sum(order["status_option_title"] == "דחוף מאוד" for order in mock.summary()) >= 2
+    with live.context.db.session() as session:
+        assert session.scalars(select(Job)).first() is None
+        assert session.scalars(select(PackingEvent)).first() is None
+        assert {order.id for order in session.scalars(select(Order))} == {
+            str(number) for number in range(30001, 30007)
+        }
+        assert session.scalars(select(AuditEvent).filter_by(action="mock.reset")).one()
+    assert live.context.config().status_urgent == "דחוף מאוד"
+    queue = live.work.queue(DANA)
+    assert sum(item.category is Category.URGENT for item in queue.items) >= 2
+    # A new table must be either thrown away by a reset or kept on purpose.
+    assert unaccounted_tables() == set()
+
+
+def test_only_the_mock_store_can_be_reset(live: Services, tmp_path: Path) -> None:
+    with pytest.raises(ServiceError) as missing:
+        reset_mock(live, ADMIN, MockOrderOptions())
+    assert missing.value.code == "store_unavailable"
+    live.context.providers.mock_reset = MockStoreAdmin(
+        MOCK_TOKEN,
+        base_url=live.context.settings.konimbo_mock_base_url,
+        transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    with pytest.raises(ServiceError) as down:
+        reset_mock(live, ADMIN, MockOrderOptions())
+    assert down.value.code == "konimbo_mock_unavailable"

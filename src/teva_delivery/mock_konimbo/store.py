@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.clock import Clock, utc_now
+from ..domain.mock_orders import MockOrderOptions
 from ..providers.demo import (
     PRODUCTS,
     SELF_PICKUP,
@@ -67,6 +68,12 @@ PACKING_NOTES = (
     "לשים את הסבונים בשקית נפרדת",
 )
 DELIVERY_NOTES = ("להשאיר ליד הדלת", "להתקשר לפני ההגעה", "קומה 3, אין מעלית")
+# A reset with options gives each new order a customer of its own, made from these, so only
+# the duplicates it was asked for share a phone.
+FIRST_NAMES = ("אורי", "בתיה", "גיל", "דנה", "הילה", "ורד", "זהבה", "חיים", "טליה", "יונתן")
+LAST_NAMES = ("אברהם", "ברק", "גולן", "דהן", "הררי", "וייס", "זילבר", "חזן", "טל", "ירון")
+STREETS = ("הרצל", "ויצמן", "הגפן", "הנרקיס", "ז'בוטינסקי", "הדקל", "השלום", "רוטשילד")
+CITIES = ("פתח תקווה", "ראשון לציון", "חולון", "רעננה", "מודיעין", "באר שבע", "טבריה")
 HOME = "שליח עד הבית"
 BOX = "נקודת איסוף BOX"
 # (status, shipping, weight): what a new order looks like, by category.
@@ -98,6 +105,14 @@ def _when(moment: datetime) -> str:
 
 def _created(order: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(order["created_at"])
+
+
+def _customer(index: int, rng: random.Random) -> tuple[str, str, str, str]:
+    """An invented customer of its own for the ``index``-th new order: (name, phone, e-mail,
+    address). The phone and e-mail come from the index, so no two are the same."""
+    name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+    address = f"{rng.choice(STREETS)} {rng.randint(1, 120)}, {rng.choice(CITIES)}"
+    return name, f"055-{index + 1:07d}", f"customer{index + 1}@example.com", address
 
 
 class MockStore:
@@ -161,6 +176,84 @@ class MockStore:
             # Invented test orders, not security: any generator will do.
             self._generate(state, extra, None, random.Random(seed))  # noqa: S311
             return list(state["orders"])
+
+    def reset_with(self, options: MockOrderOptions) -> list[str]:
+        """Start over as ``options`` say: the demo orders or none, then new orders of each kind,
+        a customer of their own each, and the duplicates asked for."""
+        # Invented test orders, not security: any generator will do.
+        rng = random.Random(options.seed)  # noqa: S311
+        statuses = options.statuses
+        plan = (
+            [(statuses.regular, HOME)] * options.regular
+            + [(statuses.regular, SELF_PICKUP)] * options.self_pickup
+            + [(statuses.urgent, HOME)] * options.urgent
+            + [(statuses.pickup_points, BOX)] * options.pickup_points
+            + [(statuses.consolidation, HOME)] * options.consolidation
+            + [(statuses.awaiting_inventory, HOME)] * options.awaiting_inventory
+        )
+        rng.shuffle(plan)
+        now = self.clock()
+        with self._state(write=True) as state:
+            state.clear()
+            state.update(
+                orders=demo_orders(now) if options.demo_orders else {},
+                next_order=FIRST_GENERATED,
+                next_shipment=FIRST_SHIPMENT,
+            )
+            made: list[dict[str, Any]] = []
+            for index, (status, shipping) in enumerate(plan):
+                items = tuple(
+                    (item, rng.randint(1, options.max_quantity))
+                    for item in rng.sample(
+                        sorted(PRODUCTS),
+                        min(rng.randint(options.min_items, options.max_items), len(PRODUCTS)),
+                    )
+                )
+                notes = []
+                if rng.random() * 100 < options.packing_notes:
+                    notes.append(rng.choice(PACKING_NOTES))
+                if rng.random() * 100 < options.delivery_notes:
+                    notes.append(rng.choice(DELIVERY_NOTES))
+                if status == statuses.consolidation:
+                    notes.append("לצרף את ההזמנה הקודמת של הלקוח")
+                order = self._place(
+                    state,
+                    now - timedelta(minutes=rng.randint(10, 90)),
+                    status,
+                    _customer(index, rng),
+                    ". ".join(notes),
+                    shipping,
+                    items,
+                )
+                made.append(order)
+            for original in rng.sample(made, options.duplicates):
+                # The customer placed the same order again a few minutes later.
+                self._place(
+                    state,
+                    _created(original) + timedelta(minutes=rng.randint(1, 9)),
+                    original["status_option_title"],
+                    (original["name"], original["phone"], original["email"], original["address"]),
+                    original["note"],
+                    original["shipping"]["title"],
+                    tuple((str(item["id"]), int(item["quantity"])) for item in original["items"]),
+                )
+            return list(state["orders"])
+
+    def _place(
+        self,
+        state: dict[str, Any],
+        created: datetime,
+        status: str,
+        customer: tuple[str, str, str, str],
+        note: str,
+        shipping: str,
+        items: tuple[tuple[str, int], ...],
+    ) -> dict[str, Any]:
+        number = int(state["next_order"])
+        state["next_order"] = number + 1
+        order = store_order(number, created, status, "שולם", customer, note, shipping, items)
+        state["orders"][str(number)] = order
+        return order
 
     def add(
         self, count: int = 1, *, status: str | None = None, seed: int | None = None

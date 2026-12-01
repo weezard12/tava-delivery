@@ -16,6 +16,7 @@ from .cargo import CargoClient
 from .demo import DemoCarrier, DemoPrinter, DemoStore
 from .interpreter import ClaudeInterpreter
 from .konimbo import KonimboClient
+from .mock_admin import MockStoreAdmin
 from .printer import PrinterClient
 from .speech import SpeechClient
 
@@ -87,6 +88,10 @@ def build_mock_providers(settings: Settings, shared: Providers) -> Providers:
         ),
         transcriber=shared.transcriber,
         interpreter=shared.interpreter,
+        mock_reset=MockStoreAdmin(
+            settings.konimbo_mock_token.get_secret_value(),
+            base_url=settings.konimbo_mock_base_url,
+        ),
     )
 
 
@@ -97,6 +102,7 @@ def close_providers(providers: Providers) -> None:
         providers.printer,
         providers.transcriber,
         providers.interpreter,
+        providers.mock_reset,
     ):
         close = getattr(provider, "close", None)
         if callable(close):

@@ -188,11 +188,15 @@ By hand:
 3. **Switching.** On the settings screen an admin chooses the mock store, safe mode or normal
    mode. Every warehouse screen says which one it serves, and shows a notice while it is not
    normal mode.
-4. **New orders.** On the Docker server, in the `teva-delivery-production-konimbo-mock-1`
-   container: `python -m teva_delivery.mock_konimbo add 5` (or `list`, `show ID`, `reset`).
+4. **Starting over.** In mock mode, the settings screen has "התחלה מחדש של החנות המדומה" for
+   admins: how many orders of each category, products and units per order, notes, duplicates
+   and a seed (`docs/konimbo.md`). It throws the mock store's orders away, makes the new ones,
+   forgets the old packing in `delivery_mock` and imports at once.
+5. **New orders.** On the Docker server, in the `teva-delivery-production-konimbo-mock-1`
+   container: `python -m teva_delivery.mock_konimbo add 5` (or `list`, `show ID`).
    The next import picks them up (`POST /api/v1/sync/run` runs one at once, for the store the
    screens serve).
-5. **Removing it.** Remove the three `TEVA_KONIMBO_MOCK_*` lines and deploy. The mock store
+6. **Removing it.** Remove the three `TEVA_KONIMBO_MOCK_*` lines and deploy. The mock store
    stops and the screens serve safe mode (or normal mode, when it is the only one); its orders
    stay in `delivery_mock` and its volume.
 
