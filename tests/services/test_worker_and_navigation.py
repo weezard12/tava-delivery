@@ -120,6 +120,31 @@ def test_the_worker_thread_starts_and_stops(services: Services) -> None:
     worker.stop()
 
 
+def test_a_pause_waits_for_the_round_under_way(services: Services) -> None:
+    started, release, paused = threading.Event(), threading.Event(), threading.Event()
+
+    def slow() -> None:
+        started.set()
+        release.wait(5)
+
+    worker = Worker(services.context, {}, [Task("slow", 3600, slow)])
+    worker.start()
+    assert started.wait(5)
+
+    def pause() -> None:
+        with worker.paused():
+            paused.set()
+
+    pauser = threading.Thread(target=pause)
+    pauser.start()
+    # The round under way holds the pause back until it ends.
+    assert not paused.wait(0.2)
+    release.set()
+    assert paused.wait(5)
+    pauser.join(5)
+    worker.stop()
+
+
 def test_old_transcripts_and_requests_are_forgotten(services: Services, clock: ManualClock) -> None:
     services.sync.run()
     view = services.work.next(DANA).fulfillment

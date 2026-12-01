@@ -1,26 +1,32 @@
 """The mock Konimbo store: its state, its API as the real Konimbo client reads it, and its CLI."""
 
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.domain.errors import ProviderError
+from teva_delivery.domain.mock_orders import MockOrderOptions, MockStatuses
 from teva_delivery.mock_konimbo import __main__ as cli
 from teva_delivery.mock_konimbo.app import RateWindow, create_app
 from teva_delivery.mock_konimbo.store import (
     CARGO_USERNAME,
+    DELIVERY_NOTES,
     FIRST_GENERATED,
     FIRST_SHIPMENT,
+    PACKING_NOTES,
     MockOptions,
     MockStore,
 )
 from teva_delivery.providers.demo import SELF_PICKUP, cargo_comment
 from teva_delivery.providers.konimbo import KonimboClient
+from teva_delivery.providers.mock_admin import MockStoreAdmin
 
 from ..support import START, app_transport
 
@@ -423,3 +429,137 @@ def test_the_mock_catalog_pages_with_its_stock(tmp_path: Path, clock: ManualCloc
     assert api.get("/v1/items", params={"token": "wrong"}).status_code == 401
     answer = api.get("/v1/items", params={"token": TOKEN, "page": "9"})
     assert answer.status_code == 200 and answer.json() == []
+
+
+# Starting over with orders made to measure.
+
+
+def only(**counts: Any) -> dict[str, Any]:
+    """Options with no new orders but the ones named."""
+    kinds = ("regular", "self_pickup", "urgent", "pickup_points", "consolidation")
+    return {**dict.fromkeys(kinds, 0), "awaiting_inventory": 0, **counts}
+
+
+def options_with(**fields: Any) -> MockOrderOptions:
+    """Those options as the model (mypy reads ``**`` of a dict as every field's type)."""
+    return MockOrderOptions.model_validate(only(**fields))
+
+
+def test_a_reset_makes_the_orders_asked_for(store: MockStore) -> None:
+    options = MockOrderOptions(
+        demo_orders=False,
+        **only(
+            regular=4,
+            self_pickup=1,
+            urgent=2,
+            pickup_points=3,
+            consolidation=1,
+            awaiting_inventory=2,
+        ),
+        min_items=2,
+        max_items=3,
+        max_quantity=1,
+        packing_notes=100,
+        delivery_notes=0,
+        duplicates=2,
+        seed=5,
+        statuses=MockStatuses(regular="חדשה"),
+    )
+    numbers = store.reset_with(options)
+    assert numbers[0] == str(FIRST_GENERATED) and len(numbers) == 13 + 2
+    orders = store.summary()
+    planned, again = orders[:13], orders[13:]
+    assert Counter(order["status_option_title"] for order in planned) == {
+        "חדשה": 5,
+        "מיוחדים דחופים": 2,
+        "נקודות איסוף": 3,
+        "איחוד הזמנות": 1,
+        "ממתין למלאי": 2,
+    }
+    shipping = Counter(order["shipping"]["title"] for order in planned)
+    assert (shipping[SELF_PICKUP], shipping["נקודת איסוף BOX"]) == (1, 3)
+    for order in planned:
+        assert 2 <= len(order["items"]) <= 3
+        assert {item["quantity"] for item in order["items"]} == {1}
+        assert any(note in order["note"] for note in PACKING_NOTES)
+        assert not any(note in order["note"] for note in DELIVERY_NOTES)
+    # Each customer is someone else, but for the two orders placed twice.
+    assert len({order["phone"] for order in planned}) == 13
+    for copy in again:
+        original = next(order for order in planned if order["phone"] == copy["phone"])
+        assert copy["items"] == original["items"] and copy["name"] == original["name"]
+        assert copy["created_at"] > original["created_at"]
+    # The same seed makes the same orders.
+    store.reset_with(options)
+    assert store.summary() == orders
+
+
+def test_a_reset_can_keep_the_demo_orders(store: MockStore) -> None:
+    numbers = store.reset_with(options_with(urgent=1))
+    assert "20001" in numbers and numbers[-1] == str(FIRST_GENERATED)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"min_items": 3, "max_items": 2},
+        {"regular": 301},
+        {**only(regular=1), "duplicates": 2},
+        {"surprise": 1},
+    ],
+)
+def test_options_that_make_no_sense_are_refused(fields: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="validation error"):
+        MockOrderOptions(**fields)
+
+
+def test_the_reset_call_needs_the_token_and_sensible_options(store: MockStore) -> None:
+    api = TestClient(create_app(store, TOKEN))
+    made = api.post(
+        "/v1/mock/reset",
+        json={"token": TOKEN, "options": {"demo_orders": False, **only(regular=2)}},
+    )
+    assert made.status_code == 200
+    assert made.json() == {"orders": 2, "first": "30001", "last": "30002"}
+    assert api.post("/v1/mock/reset", json={"token": "wrong", "options": {}}).status_code == 401
+    for options in ({"regular": -1}, {"surprise": 1}, None):
+        refused = api.post("/v1/mock/reset", json={"token": TOKEN, "options": options})
+        assert refused.status_code == 422
+    assert api.post("/v1/mock/reset", content=b"not json").status_code == 401
+
+
+def test_the_service_resets_the_mock_through_its_own_call(store: MockStore) -> None:
+    transport = app_transport(create_app(store, TOKEN))
+    admin = MockStoreAdmin(TOKEN, base_url=URL, transport=transport)
+    result = admin.reset(options_with(demo_orders=False, regular=1))
+    assert (result.orders, result.first, result.last) == (1, "30001", "30001")
+    admin.close()
+
+    def failing(status: int) -> MockStoreAdmin:
+        return MockStoreAdmin(
+            TOKEN, base_url=URL, transport=httpx.MockTransport(lambda _: httpx.Response(status))
+        )
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    cases = [
+        (MockStoreAdmin("wrong", base_url=URL, transport=transport), "konimbo_unauthorized"),
+        (failing(500), "konimbo_mock_unavailable"),
+        (failing(200), "konimbo_mock_unavailable"),
+        (
+            MockStoreAdmin(TOKEN, base_url=URL, transport=httpx.MockTransport(down)),
+            "konimbo_mock_unavailable",
+        ),
+        (
+            MockStoreAdmin(TOKEN, base_url=URL, transport=httpx.MockTransport(slow)),
+            "konimbo_mock_unavailable",
+        ),
+    ]
+    for client_, code in cases:
+        with pytest.raises(ProviderError) as error:
+            client_.reset(MockOrderOptions())
+        assert error.value.code == code

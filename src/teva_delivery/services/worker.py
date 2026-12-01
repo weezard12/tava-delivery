@@ -9,7 +9,8 @@ mode's worker claims nothing while the screens serve another mode (``Context.job
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -48,6 +49,8 @@ class Worker:
         self.tasks = [task for task in tasks if task.interval > 0]
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Held for each round of the thread, so ``paused`` waits for the round to end.
+        self._round = threading.Lock()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -67,12 +70,19 @@ class Worker:
         store.set(self.context.store_kind)
         while not self._stop.is_set():
             try:
-                worked = self.run_once()
+                with self._round:
+                    worked = self.run_once()
             except Exception:
                 logger.exception("The worker round failed")
                 worked = 0
             if not worked:
                 self._stop.wait(self.context.settings.worker_poll_seconds)
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """No round of the worker's thread runs meanwhile: the one under way ends first."""
+        with self._round:
+            yield
 
     def run_once(self) -> int:
         """One round: due periodic tasks, then up to a few due jobs. Returns jobs run."""

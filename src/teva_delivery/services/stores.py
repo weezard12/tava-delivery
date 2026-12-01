@@ -33,11 +33,13 @@ from typing import Literal
 
 from ..domain.errors import ServiceError
 from ..domain.identity import SYSTEM_ACTOR, Principal
+from ..domain.mock_orders import MockOrderOptions
 from ..persistence.models import RuntimeSetting
 from .container import Services
 from .events import EventBus
+from .mock_reset import reset_mock
 from .records import audit
-from .views import InfoView, Readiness, StoreChoice
+from .views import InfoView, MockResetView, Readiness, StoreChoice
 
 logger = logging.getLogger("teva_delivery.stores")
 
@@ -175,6 +177,16 @@ class Stores:
         logger.info("The screens now serve another store", extra={"event": {"store": store}})
         self.events.publish({"type": "store", "active": store})
         return self.info()
+
+    def reset_mock(self, actor: Principal, options: MockOrderOptions) -> MockResetView:
+        """Start the mock store over with new orders (admins); every screen refetches."""
+        if not actor.admin:
+            raise ServiceError("admin_required")
+        if self.mock is None:
+            raise ServiceError("store_unavailable")
+        result = reset_mock(self.mock, actor, options)
+        self.events.publish({"type": "store", "active": self.active().context.store_kind})
+        return result
 
     def _record(self, actor: str, store: str, action: str) -> None:
         context = self.primary.context

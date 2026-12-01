@@ -122,6 +122,7 @@ MESSAGES: dict[str, tuple[int, str]] = {
     # Konimbo.
     "konimbo_not_configured": (503, "החיבור לקונימבו לא הוגדר."),
     "konimbo_unavailable": (503, "קונימבו לא זמינה כרגע. ננסה שוב."),
+    "konimbo_mock_unavailable": (503, "קונימבו המדומה לא ענתה. נסו שוב בעוד רגע."),
     "konimbo_rate_limited": (503, "הגענו למכסת הבקשות של קונימבו. ננסה שוב בעוד כמה דקות."),
     "konimbo_unauthorized": (503, "קונימבו דחתה את מפתח ה-API."),
     "konimbo_rejected": (422, "קונימבו דחתה את העדכון."),

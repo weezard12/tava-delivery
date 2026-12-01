@@ -19,6 +19,7 @@ from teva_delivery.mock_konimbo.store import MockStore
 from teva_delivery.persistence.database import Database
 from teva_delivery.persistence.models import AuditEvent, Job, RuntimeSetting
 from teva_delivery.providers.konimbo import KonimboClient
+from teva_delivery.providers.mock_admin import MockStoreAdmin
 from teva_delivery.services.context import Providers
 
 from ..support import (
@@ -80,7 +81,14 @@ class Setup:
             settings,
             providers=Providers(store=store),
             database=self.database("konimbo.sqlite3"),
-            mock_providers=Providers(store=self.client(self.mock, MOCK_TOKEN)),
+            mock_providers=Providers(
+                store=self.client(self.mock, MOCK_TOKEN),
+                mock_reset=MockStoreAdmin(
+                    MOCK_TOKEN,
+                    base_url="http://teva-konimbo-mock.test/v1",
+                    transport=app_transport(create_mock_app(self.mock, MOCK_TOKEN)),
+                ),
+            ),
             mock_database=self.database("mock.sqlite3"),
             safe_providers=Providers(store=safe_store),
             safe_database=self.database("safe.sqlite3"),
@@ -549,3 +557,44 @@ def test_normal_mode_jobs_wait_while_another_mode_is_on_the_screens(setup: Setup
         assert not stores.primary.context.jobs_on_hold
         stores.primary.worker.drain()
         assert not_reads(setup) == [f"PUT /v1/orders/{order}"] * 2
+
+
+def test_an_admin_starts_the_mock_store_over(client: TestClient, setup: Setup) -> None:
+    body = {
+        "demo_orders": False,
+        "regular": 2,
+        "self_pickup": 0,
+        "urgent": 1,
+        "pickup_points": 0,
+        "consolidation": 0,
+        "seed": 3,
+    }
+    url = "/api/v1/store/mock/reset"
+    refused = client.post(url, json=body, headers=headers())
+    assert (refused.status_code, refused.json()["code"]) == (403, "admin_required")
+    assert client.post(url, json={"regular": -1}, headers=headers(ADMIN_TOKEN)).status_code == 422
+
+    made = client.post(url, json=body, headers=headers(ADMIN_TOKEN))
+    assert made.status_code == 200
+    shown = made.json()
+    assert (shown["orders"], shown["first"], shown["last"]) == (3, "30001", "30003")
+    # The screens serve safe mode: the mock store imports once an admin chooses it.
+    assert shown["sync"] is None
+    assert switch(client, "mock")[0] == 200
+    stores = stores_of(client.app)  # type: ignore[arg-type]
+    assert stores.mock is not None
+    stores.mock.sync.run()
+    queue = client.get("/api/v1/queue", headers=headers()).json()
+    assert sorted(id_ for item in queue["items"] for id_ in item["order_ids"]) == [
+        "30001",
+        "30002",
+        "30003",
+    ]
+    # The real Konimbo was only read.
+    assert all(request.startswith("GET") for request in setup.konimbo_requests)
+
+
+def test_without_the_mock_store_there_is_nothing_to_reset(setup: Setup) -> None:
+    with TestClient(setup.app(mock=False)) as plain:
+        refused = plain.post("/api/v1/store/mock/reset", json={}, headers=headers(ADMIN_TOKEN))
+    assert (refused.status_code, refused.json()["code"]) == (409, "store_unavailable")
