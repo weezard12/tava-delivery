@@ -5,6 +5,10 @@ until then. Each one is a setting, so the answer needs no code change.
 
 ## Which status sends the order to Cargo
 
+Answered on 2026-12-01: in Konimbo a person presses שידור on each order, and the business chose
+that the service sends orders to Cargo itself (the `cargo` source, see
+[cargo-and-labels.md](cargo-and-labels.md)). What follows applies only to the `konimbo` source.
+
 Konimbo's Cargo integration sends an order when its status changes, but which status triggers
 it is set in Konimbo. The service needs its exact name (`konimbo_status_transmit`) and when to
 set it (`transmit_on`):
@@ -27,9 +31,11 @@ Until then a person links the number from Cargo by hand.
 
 Cargo's BOX service (pickup points) needs the pickup point the customer chose, and Konimbo's
 order API does not say which one it is. With the default `konimbo` source Konimbo's
-integration sends it. With the `cargo` source the service refuses to create a pickup point
-shipment (`pickup_point_unknown`) and a person links the number instead, until the point can
-be read from the order.
+integration sends it. With the `cargo` source the service never asks Cargo for a pickup point
+shipment (`pickup_point_unknown`): the office sends those orders from Konimbo (שידור), and the
+service reads the number back from the order or a person links it. To end that, one real
+pickup point order read with the API would show whether Konimbo keeps the chosen point, and it
+would have to map to the Cargo point ID that `shipments/create` takes (`box_point_id`).
 
 ## Keys and access
 

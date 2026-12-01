@@ -338,6 +338,22 @@ class DemoStore:
         with self._lock:
             self._orders[order_id].update(fields)
 
+    def transmit(self, order_id: str, number: int | None = None) -> str:
+        """The office presses שידור on the order in Konimbo's admin (tests and demos): Konimbo's
+        Cargo integration sends it and writes the shipment number into its history."""
+        with self._lock:
+            data = self._orders[order_id]
+            number = number or next(self._shipments)
+            data["statuses"].append(
+                {
+                    "status_option_title": data["status_option_title"],
+                    "username": "Cargo",
+                    "comment": cargo_comment(number),
+                    "created_at": _when(self._clock()),
+                }
+            )
+            return str(number)
+
     def get_product(self, item_id: str) -> ProductInfo | None:
         product = PRODUCTS.get(item_id)
         if product is None:

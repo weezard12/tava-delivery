@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from teva_delivery.core.config import Settings
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -44,3 +46,18 @@ def test_the_mock_store_script_matches_the_deploy() -> None:
     if shutil.which("bash") is None:
         pytest.skip("bash is not installed")
     subprocess.run(["bash", "-n", str(ROOT / "deploy" / "setup-mock-konimbo.sh")], check=True)
+
+
+def test_the_cargo_script_writes_settings_the_service_reads() -> None:
+    """deploy/setup-cargo.sh names only real Cargo settings, the same container, and parses."""
+    script = (ROOT / "deploy" / "setup-cargo.sh").read_text(encoding="utf-8")
+    names = set(re.findall(r"\bTEVA_(CARGO_[A-Z_]+)\b", script))
+    assert {"CARGO_TOKEN", "CARGO_WRITES", "CARGO_CUSTOMER_CODE_EXPRESS"} <= names
+    for name in names:
+        assert name.lower() in Settings.model_fields, name
+    konimbo = (ROOT / "deploy" / "setup-konimbo-modes.sh").read_text(encoding="utf-8")
+    service = re.search(r"^SERVICE=(\S+)$", konimbo, re.MULTILINE)
+    assert service is not None and service.group(0) in script
+    if shutil.which("bash") is None:
+        pytest.skip("bash is not installed")
+    subprocess.run(["bash", "-n", str(ROOT / "deploy" / "setup-cargo.sh")], check=True)

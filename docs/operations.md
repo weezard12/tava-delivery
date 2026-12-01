@@ -109,6 +109,11 @@ Each step can be checked on the screen before the next one.
    settings screen and choose the status names again (each mode keeps its own settings). Pack one real order end to end, confirming each write the screen asks
    about, and check in Konimbo that the transmit status, the Cargo shipment and awaiting pickup
    appear. Only with the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
+   **The service sends to Cargo itself** (the flow chosen on 2026-12-01): `bash
+   deploy/setup-cargo.sh` on the Docker server asks for Cargo's API key (not shown), the
+   customer codes and the sender's address, turns on `TEVA_CARGO_WRITES`, stores `RUNTIME_ENV`
+   and deploys, then says what to choose on the settings screen
+   ([cargo-and-labels.md](cargo-and-labels.md), "The warehouse's flow").
 8. **Voice.** Set `TEVA_STT_URL=http://teva-delivery-stt:9000` and a `TEVA_STT_TOKEN`;
    optionally `TEVA_AI_PROVIDER=anthropic` with `TEVA_ANTHROPIC_API_KEY`.
 

@@ -53,6 +53,36 @@ attempt whose answer never came becomes *uncertain* and blocks any new attempt u
 checks Cargo and either links the shipment that was made or confirms that none was
 (*not created*, admin only). Batch creation is offered for the office.
 
+- **Sent from Konimbo anyway.** Just before a request leaves, the Konimbo order is read once
+  more (`GET /orders/{id}`). If its history already holds a shipment number that Cargo
+  confirms (someone pressed שידור in Konimbo out of habit), that number is linked and nothing
+  is ordered. A number Cargo does not know, or reports cancelled, does not stop the request;
+  two confirmed numbers are left to a person. This works only where Konimbo writes the number
+  into the order (see [open-questions.md](open-questions.md)).
+- **Pickup points.** Konimbo's order does not say which point the customer chose, and Cargo's
+  BOX service needs it, so the service never asks Cargo for a pickup point shipment
+  (`pickup_point_unknown`). The office sends those orders from Konimbo, and the service reads
+  the number back as with the `konimbo` source (a `konimbo.find_shipment` job when packing
+  ends), or a person links it.
+
+#### The warehouse's flow (chosen 2026-12-01)
+
+The office used to move a batch to the warehouse status, press שידור on each order, and match
+Cargo's labels to the boxes by hand. Now the service does both steps:
+
+1. When packing starts it sets the warehouse status (*preparing* on the settings screen, for
+   example `הודפס למחסן`), so the office sees the warehouse has the order.
+2. When packing ends it creates the Cargo shipment, prints its label (with `auto_print`) and
+   sets *awaiting pickup*.
+
+To set it up, run `bash deploy/setup-cargo.sh` on the Docker server: it asks for Cargo's API
+key (not shown), the customer codes and the sender's address, turns on `TEVA_CARGO_WRITES`,
+stores `RUNTIME_ENV` and deploys. Then, in normal mode on the settings screen, choose *the
+warehouse service directly in Cargo* as the shipment source, the warehouse status as
+*preparing*, leave *the status that sends to Cargo* empty and tick automatic printing. Orders
+the office had already moved to the warehouse status before the switch are not imported (an
+order first seen in the warehouse's own status is the office's), so they finish the old way.
+
 ### Shipping profiles
 
 `shipping_rules` map an order to a profile by its Konimbo shipping method and its category:
