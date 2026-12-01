@@ -78,11 +78,17 @@ somebody pressed the button for, because everything said in the room arrives:
 | A name two open products share | the question, answered by the next sentence ("הכתום", "השני") |
 | A verb and a note ("עטפתי באריזת מתנה", "עשיתי את ההערה") | `confirm_order_note`. A note is never confirmed without a verb |
 | "תבטל את סבון זית", "תבטל את האחרון" | `undo_product_confirmation`. Only a clear word for it: "אופס" and "טעות" are said about anything |
+| "עבור להזמנה הבאה", "תביא את ההזמנה הבאה" | `next_order`. Only said in full: "הבאה" alone is a word of the conversation. The same rule as the button applies: while the packer holds an order that is not completed it is refused, and the answer, read aloud, says what is left (or that the order has to be completed first) |
 | A product that is already packed, named again | nothing is changed; the screen says it is already confirmed |
-| A question, a negation ("אין", "לא", "בלי"), a sentence of more than 16 words, anything else | nothing, in silence. Completing, next and previous, skipping, pausing, printing and reporting what is missing wait for the button, the press-to-talk microphone or the keyboard |
+| A question, a negation ("אין", "לא", "בלי"), a sentence of more than 16 words, anything else | nothing, in silence. Completing, previous, skipping, pausing, printing and reporting what is missing wait for the button, the press-to-talk microphone or the keyboard |
 
 Only the products that still have units to pack are candidates, so once the orange serum is
 done "סרום" means the other one without asking.
+
+The products and notes of an order are only listened for while this packer is packing it. On a
+packed or completed order, or with none open, the screen keeps listening for "the next order"
+and nothing else, so the packer can move on without touching it. The screen follows the order
+that was opened, and what is said after it is meant for the new one.
 
 What is heard and not acted on is private to the screen:
 
@@ -93,7 +99,8 @@ What is heard and not acted on is private to the screen:
 - An `ignored`, `duplicate` or low-confidence utterance is stored with an empty transcript
   (the row and its outcome stay, the words do not). Sentences that were acted on, asked about
   or refused are kept like any other, for `voice_transcript_days`.
-- What is read aloud is short ("סרום שפע, עוד 1", "הכול אושר"); a refusal is shown, not spoken.
+- What is read aloud is short ("סרום שפע, עוד 1", "הכול אושר"); a refusal is shown, not spoken,
+  except the refusal of the next order, which says what is left.
   The screen does not listen while it speaks, or it would hear its own answer.
 
 ## Acting once

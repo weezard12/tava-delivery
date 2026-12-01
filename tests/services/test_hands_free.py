@@ -4,13 +4,14 @@ import pytest
 from sqlalchemy import select
 
 from teva_delivery.core.clock import ManualClock
+from teva_delivery.domain.enums import Action, FulfillmentState
 from teva_delivery.domain.ports import ProposedAction, Transcript
 from teva_delivery.persistence.models import Utterance
 from teva_delivery.services.container import Services
 from teva_delivery.services.views import FulfillmentView, VoiceResult
 
 from ..fakes import ScriptedInterpreter
-from ..support import DANA, NO_CREDENTIALS
+from ..support import DANA, NO_CREDENTIALS, YOSSI, act, pack_everything
 
 counter = iter(range(100_000, 199_999))
 
@@ -145,6 +146,84 @@ def test_nothing_is_done_without_an_open_order(services: Services) -> None:
     assert (result.outcome, result.speech) == ("ignored", "")
 
 
+def test_the_next_order_is_opened_when_none_is_open(services: Services) -> None:
+    services.sync.run()
+    result = overhear(services, None, "עבור להזמנה הבאה")
+    assert result.outcome == "executed"
+    assert result.navigated_to is not None
+    assert result.fulfillment is not None and result.fulfillment.id == result.navigated_to
+    assert result.speech.startswith("הזמנה")
+
+
+def test_the_next_order_is_refused_until_everything_is_marked(
+    opened: tuple[Services, FulfillmentView],
+) -> None:
+    services, view = opened
+    result = overhear(services, view, "עבור להזמנה הבאה")
+    assert result.outcome == "failed" and result.navigated_to is None
+    [refusal] = result.results
+    assert (refusal.action, refusal.code) == (Action.NEXT_ORDER, "order_not_finished")
+    # The packer hears what is left, not just that it was refused.
+    assert "נשאר:" in result.speech and "סרום שפע" in result.speech
+    assert services.work.show(DANA, view.id).progress.units_confirmed == 0
+    # A refused request is a request: it is kept like any other that was acted on.
+    assert stored(services)[-1].transcript == "עבור להזמנה הבאה"
+
+
+def test_the_next_order_is_refused_until_the_order_is_completed(
+    opened: tuple[Services, FulfillmentView],
+) -> None:
+    services, view = opened
+    pack_everything(services, DANA, view)
+    result = overhear(services, view, "עבור להזמנה הבאה")
+    assert result.outcome == "failed" and result.navigated_to is None
+    assert [item.code for item in result.results] == ["order_not_completed"]
+    assert "סיימו את ההזמנה" in result.speech
+    assert services.work.show(DANA, view.id).state == FulfillmentState.PACKING
+
+
+def test_the_next_order_follows_a_completed_one(
+    opened: tuple[Services, FulfillmentView],
+) -> None:
+    services, view = opened
+    pack_everything(services, DANA, view)
+    act(services, DANA, view.id, Action.COMPLETE_ORDER)
+    result = overhear(services, view, "עבור להזמנה הבאה")
+    assert result.outcome == "executed"
+    assert result.navigated_to is not None and result.navigated_to != view.id
+    assert services.work.show(DANA, result.navigated_to).state == FulfillmentState.PACKING
+
+
+def test_on_a_packed_order_nothing_but_the_next_order_is_heard(
+    opened: tuple[Services, FulfillmentView],
+) -> None:
+    services, view = opened
+    pack_everything(services, DANA, view)
+    act(services, DANA, view.id, Action.COMPLETE_ORDER)
+    # The products of the order are no business of a microphone once it is packed.
+    for text in ("סרום שפע", "שמתי סרום שפע", "תבטל את האחרון", "עשיתי את ההערה"):
+        result = overhear(services, view, text)
+        assert (result.outcome, result.speech, result.results) == ("ignored", "", [])
+    assert all(row.transcript == "" for row in stored(services) if row.outcome == "ignored")
+
+
+def test_another_packers_order_is_not_listened_to(
+    opened: tuple[Services, FulfillmentView],
+) -> None:
+    services, view = opened
+    result = services.voice.text(
+        YOSSI,
+        view.id,
+        "סרום שפע",
+        utterance_id=f"hf-{next(counter)}",
+        confidence=0.9,
+        credentials=NO_CREDENTIALS,
+        hands_free=True,
+    )
+    assert result.outcome == "ignored"
+    assert services.work.show(DANA, view.id).progress.units_confirmed == 0
+
+
 def test_the_ai_is_never_asked_about_what_was_only_overheard(
     opened: tuple[Services, FulfillmentView],
 ) -> None:
@@ -159,7 +238,8 @@ def test_the_ai_is_never_asked_about_what_was_only_overheard(
 
 
 @pytest.mark.parametrize(
-    "text", ["סיימתי את ההזמנה", "עבור להזמנה הבאה", "חסר לנו שמן ארגן", "תדפיס מדבקה", "עזרה"]
+    "text",
+    ["סיימתי את ההזמנה", "תחזור להזמנה הקודמת", "חסר לנו שמן ארגן", "תדפיס מדבקה", "עזרה"],
 )
 def test_only_packing_is_done_without_being_asked(
     opened: tuple[Services, FulfillmentView], text: str

@@ -117,7 +117,7 @@ def test_a_long_sentence_is_a_conversation() -> None:
     [
         "סיימתי",
         "סיימתי את ההזמנה",
-        "עבור להזמנה הבאה",
+        "תחזור להזמנה הקודמת",
         "תדפיס מדבקה",
         "שלוף לי מדבקה",
         "תדלג על ההזמנה כי הלקוח התקשר",
@@ -128,6 +128,49 @@ def test_a_long_sentence_is_a_conversation() -> None:
 def test_only_packing_is_done_without_being_asked(transcript: str) -> None:
     result = parse_hands_free(transcript, ALL_OPEN)
     assert not result.commands, result
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "עבור להזמנה הבאה",
+        "תעבור להזמנה הבאה",
+        "תביא את ההזמנה הבאה",
+        "תעבור לבאה",
+        "הזמנה הבאה בבקשה",
+        "ההזמנה הבאה",
+        "עבור אל ההזמנה הבאה",
+    ],
+)
+def test_the_next_order_is_taken_when_it_is_asked_for(transcript: str) -> None:
+    result = parse_hands_free(transcript, ALL_OPEN)
+    assert [command.action for command in result.commands] == [Action.NEXT_ORDER]
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        # A word of the conversation, not a request.
+        "הבאה",
+        "הבא בתור",
+        "ההזמנה הבאה של דנה מגיעה מחר בבוקר",
+        "אל תעבור להזמנה הבאה",
+        "אפשר לעבור להזמנה הבאה?",
+        "מה ההזמנה הבאה",
+    ],
+)
+def test_talk_about_the_next_order_is_left_alone(transcript: str) -> None:
+    assert commands(transcript) == []
+
+
+def test_the_next_order_is_heard_where_nothing_else_is() -> None:
+    # A packed order, or none open: the parser knows no products, only the next order.
+    nothing = OrderContext(lines=(), notes=())
+    assert [c.action for c in parse_hands_free("עבור להזמנה הבאה", nothing).commands] == [
+        Action.NEXT_ORDER
+    ]
+    for transcript in ("סרום שפע", "תבטל", "תבטל את האחרון", "עשיתי את ההערה"):
+        assert not parse_hands_free(transcript, nothing).commands, transcript
 
 
 def test_a_note_needs_a_verb() -> None:
