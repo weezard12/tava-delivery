@@ -224,6 +224,12 @@ class OrderContext:
     lines: tuple[Target, ...]
     notes: tuple[Target, ...]
     clarification: Clarification | None = None
+    # The lines that still have units to pack. None: all of them (the rest of the parser does not
+    # care; hands-free listening only picks up a product that is still open).
+    open_lines: frozenset[int] | None = None
+
+    def is_open(self, target: Target) -> bool:
+        return self.open_lines is None or target.id in self.open_lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +260,7 @@ class ParseResult:
     help: bool = False
 
 
-def _has(words: Iterable[str], vocabulary: frozenset[str]) -> bool:
+def has_any(words: Iterable[str], vocabulary: frozenset[str]) -> bool:
     return any(word in vocabulary for word in words)
 
 
@@ -265,12 +271,12 @@ def _after(words: Sequence[str], markers: frozenset[str]) -> str | None:
     return None
 
 
-def _content(words: Sequence[str]) -> list[str]:
+def content_words(words: Sequence[str]) -> list[str]:
     """The sentence without its command words, where product names are looked for."""
     return [word for word in words if word not in COMMAND_WORDS]
 
 
-def _resolve(
+def resolve_mention(
     mention: Mention, action: Action, kind: Literal["line", "note"] | None = None
 ) -> Command:
     text = " ".join(mention.words)
@@ -294,11 +300,42 @@ def _resolve(
     )
 
 
-def _answer_clarification(words: list[str], context: OrderContext) -> ParseResult | None:
+def mention_commands(mentions: Iterable[Mention], words: Sequence[str]) -> list[Command]:
+    """What each product or note a sentence names asks for: confirm it, or ask which one."""
+    commands: list[Command] = []
+    for mention in mentions:
+        kinds = {target.kind for target, _ in mention.candidates}
+        if kinds == {"note"} or (
+            "note" in kinds and has_any(words, NOTE_HINTS) and "line" not in kinds
+        ):
+            commands.append(resolve_mention(mention, Action.CONFIRM_ORDER_NOTE, "note"))
+        elif kinds == {"line"}:
+            commands.append(resolve_mention(mention, Action.CONFIRM_PRODUCT, "line"))
+        else:
+            # Both a product and a note fit. The best score decides; a tie asks.
+            best_target, best_score = mention.candidates[0]
+            rivals = [
+                target
+                for target, score in mention.candidates
+                if target.kind != best_target.kind and score >= best_score - 0.02
+            ]
+            if rivals:
+                commands.append(resolve_mention(mention, Action.CONFIRM_PRODUCT))
+            else:
+                action = (
+                    Action.CONFIRM_ORDER_NOTE
+                    if best_target.kind == "note"
+                    else Action.CONFIRM_PRODUCT
+                )
+                commands.append(resolve_mention(mention, action, best_target.kind))
+    return commands
+
+
+def answer_clarification(words: list[str], context: OrderContext) -> ParseResult | None:
     pending = context.clarification
     if pending is None:
         return None
-    if len(words) <= 3 and _has(words, CANCEL_WORDS) and not _has(words, CONFIRM_VERBS):
+    if len(words) <= 3 and has_any(words, CANCEL_WORDS) and not has_any(words, CONFIRM_VERBS):
         return ParseResult(clarification_cancelled=True)
     choices = [
         target for target in (*context.lines, *context.notes) if target.id in pending.candidate_ids
@@ -323,7 +360,7 @@ def _answer_clarification(words: list[str], context: OrderContext) -> ParseResul
                         ),
                     )
                 )
-    content = _content(words)
+    content = content_words(words)
     if not content:
         return None
     scored = sorted(
@@ -353,109 +390,84 @@ def parse(transcript: str, context: OrderContext) -> ParseResult:
     if not words:
         return ParseResult(ignored="empty")
 
-    answered = _answer_clarification(words, context)
+    answered = answer_clarification(words, context)
     if answered is not None:
         return answered
 
-    if _has(words, HELP_WORDS) and len(words) <= 4:
+    if has_any(words, HELP_WORDS) and len(words) <= 4:
         return ParseResult(help=True)
 
-    question = _has(words, QUESTION_WORDS) or transcript.strip().endswith("?")
-    if (question or _has(words, READ_VERBS)) and _has(words, NOTES_WORDS):
+    question = has_any(words, QUESTION_WORDS) or transcript.strip().endswith("?")
+    if (question or has_any(words, READ_VERBS)) and has_any(words, NOTES_WORDS):
         return ParseResult(commands=(Command(Action.READ_ORDER_NOTES, words=transcript),))
-    if words[0] == normalize("יש") and _has(words, NOTES_WORDS) and len(words) <= 3:
+    if words[0] == normalize("יש") and has_any(words, NOTES_WORDS) and len(words) <= 3:
         return ParseResult(commands=(Command(Action.READ_ORDER_NOTES, words=transcript),))
-    if question and _has(words, REMAINING_WORDS):
+    if question and has_any(words, REMAINING_WORDS):
         return ParseResult(commands=(Command(Action.GET_REMAINING_PRODUCTS, words=transcript),))
 
-    if (_has(words, PRINT_VERBS) and (_has(words, LABEL_WORDS) or len(words) <= 2)) or (
-        len(words) == 1 and _has(words, LABEL_WORDS)
+    if (has_any(words, PRINT_VERBS) and (has_any(words, LABEL_WORDS) or len(words) <= 2)) or (
+        len(words) == 1 and has_any(words, LABEL_WORDS)
     ):
-        mode = PrintMode.REPRINT if _has(words, AGAIN_WORDS) else PrintMode.MANUAL
+        mode = PrintMode.REPRINT if has_any(words, AGAIN_WORDS) else PrintMode.MANUAL
         return ParseResult(
             commands=(Command(Action.PRINT_SHIPPING_LABEL, print_mode=mode, words=transcript),)
         )
 
     lines_and_notes = (*context.lines, *context.notes)
-    if _has(words, UNDO_WORDS):
-        found = find_mentions(_content(words), context.lines)
-        if found.mentions and not _has(words, LAST_WORDS):
+    if has_any(words, UNDO_WORDS):
+        found = find_mentions(content_words(words), context.lines)
+        if found.mentions and not has_any(words, LAST_WORDS):
             return ParseResult(
                 commands=tuple(
-                    _resolve(mention, Action.UNDO_PRODUCT_CONFIRMATION, "line")
+                    resolve_mention(mention, Action.UNDO_PRODUCT_CONFIRMATION, "line")
                     for mention in found.mentions
                 )
             )
         return ParseResult(commands=(Command(Action.UNDO_PRODUCT_CONFIRMATION, words=transcript),))
 
-    if _has(words, NEXT_WORDS) and (
-        _has(words, NAV_VERBS) or _has(words, ORDER_WORDS) or len(words) <= 2
+    if has_any(words, NEXT_WORDS) and (
+        has_any(words, NAV_VERBS) or has_any(words, ORDER_WORDS) or len(words) <= 2
     ):
         return ParseResult(commands=(Command(Action.NEXT_ORDER, words=transcript),))
-    if _has(words, PREVIOUS_WORDS) and (
-        _has(words, NAV_VERBS) or _has(words, ORDER_WORDS) or len(words) <= 2
+    if has_any(words, PREVIOUS_WORDS) and (
+        has_any(words, NAV_VERBS) or has_any(words, ORDER_WORDS) or len(words) <= 2
     ):
         return ParseResult(commands=(Command(Action.PREVIOUS_ORDER, words=transcript),))
 
-    if _has(words, MISSING_WORDS) and not question:
-        found = find_mentions(_content(words), context.lines)
+    if has_any(words, MISSING_WORDS) and not question:
+        found = find_mentions(content_words(words), context.lines)
         if found.mentions:
             return ParseResult(
                 commands=tuple(
-                    _resolve(mention, Action.REPORT_MISSING_INVENTORY, "line")
+                    resolve_mention(mention, Action.REPORT_MISSING_INVENTORY, "line")
                     for mention in found.mentions
                 )
             )
-        unknown = " ".join(_content(words)) or None
+        unknown = " ".join(content_words(words)) or None
         return ParseResult(
             commands=(Command(Action.REPORT_MISSING_INVENTORY, unknown=unknown, words=transcript),)
         )
 
-    if _has(words, SKIP_WORDS):
+    if has_any(words, SKIP_WORDS):
         return ParseResult(
             commands=(
                 Command(Action.SKIP_ORDER, reason=_after(words, REASON_WORDS), words=transcript),
             )
         )
-    if _has(words, PAUSE_WORDS):
+    if has_any(words, PAUSE_WORDS):
         return ParseResult(commands=(Command(Action.PAUSE_ORDER, words=transcript),))
 
-    content = _content(words)
+    content = content_words(words)
     found = find_mentions(content, lines_and_notes)
-    verb = _has(words, CONFIRM_VERBS)
-    completion = _has(words, COMPLETE_WORDS)
+    verb = has_any(words, CONFIRM_VERBS)
+    completion = has_any(words, COMPLETE_WORDS)
     if completion and not found.mentions:
         return ParseResult(commands=(Command(Action.COMPLETE_ORDER, words=transcript),))
 
     if found.mentions:
         if not verb and not completion and not _bare_mention(words, found):
             return ParseResult(ignored="unrelated")
-        commands = []
-        for mention in found.mentions:
-            kinds = {target.kind for target, _ in mention.candidates}
-            if kinds == {"note"} or (
-                "note" in kinds and _has(words, NOTE_HINTS) and "line" not in kinds
-            ):
-                commands.append(_resolve(mention, Action.CONFIRM_ORDER_NOTE, "note"))
-            elif kinds == {"line"}:
-                commands.append(_resolve(mention, Action.CONFIRM_PRODUCT, "line"))
-            else:
-                # Both a product and a note fit. The best score decides; a tie asks.
-                best_target, best_score = mention.candidates[0]
-                rivals = [
-                    target
-                    for target, score in mention.candidates
-                    if target.kind != best_target.kind and score >= best_score - 0.02
-                ]
-                if rivals:
-                    commands.append(_resolve(mention, Action.CONFIRM_PRODUCT))
-                else:
-                    action = (
-                        Action.CONFIRM_ORDER_NOTE
-                        if best_target.kind == "note"
-                        else Action.CONFIRM_PRODUCT
-                    )
-                    commands.append(_resolve(mention, action, best_target.kind))
+        commands = mention_commands(found.mentions, words)
         if found.dangling_quantity or (verb and found.unmatched and _looks_like_product(found)):
             commands.append(
                 Command(Action.CONFIRM_PRODUCT, unknown=" ".join(found.unmatched), words=transcript)
@@ -464,7 +476,7 @@ def parse(transcript: str, context: OrderContext) -> ParseResult:
 
     if (
         verb
-        and _has(words, NOTES_WORDS)
+        and has_any(words, NOTES_WORDS)
         and not [word for word in significant(content) if word not in NOTES_WORDS]
     ):
         # "ביצעתי את ההערה": the only open packing note, if there is exactly one.

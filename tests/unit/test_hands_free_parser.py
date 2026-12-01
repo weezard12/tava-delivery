@@ -1,0 +1,150 @@
+"""Hands-free parsing: what an open microphone may act on, and what it must leave alone."""
+
+import pytest
+
+from teva_delivery.domain.enums import Action
+from teva_delivery.domain.hebrew.commands import Clarification, OrderContext
+from teva_delivery.domain.hebrew.hands_free import MAX_WORDS, parse_hands_free
+from teva_delivery.domain.hebrew.matcher import Target
+
+LINES = (
+    Target.build(1, "line", "סרום שפע לשיער 50 מ״ל", ["סרום שפע לשיער 50 מ״ל"]),
+    Target.build(2, "line", "סבון זית טבעי", ["סבון זית טבעי"]),
+    Target.build(3, "line", "משחת שיניים מנטה", ["משחת שיניים מנטה"]),
+    Target.build(4, "line", "סרום ויטמין C כתום", ["סרום ויטמין C כתום", "הסרום הכתום"]),
+    Target.build(5, "line", "תה צמחים מרגיע", ["תה צמחים מרגיע"]),
+)
+NOTES = (Target.for_note(10, "הוראת אריזה", "לעטוף באריזת מתנה"),)
+ALL_OPEN = OrderContext(LINES, NOTES, open_lines=frozenset({1, 2, 3, 4, 5}))
+
+
+def commands(transcript: str, context: OrderContext = ALL_OPEN) -> list[tuple[Action, int | None]]:
+    result = parse_hands_free(transcript, context)
+    return [(command.action, command.target_id) for command in result.commands]
+
+
+@pytest.mark.parametrize(
+    ("transcript", "target"),
+    [
+        ("סרום שפע", 1),
+        ("סבון זית", 2),
+        ("תה צמחים", 5),
+        # Two of the three words, in the order the packer finds them on the shelf.
+        ("צמחים מרגיע", 5),
+        # A product named in passing, with no verb at all.
+        ("אוקיי הנה משחת שיניים", 3),
+        # A word the speech model hears a little off.
+        ("תה צמחיים מרגיעה", 5),
+        ("סירום שפע", 1),
+    ],
+)
+def test_a_product_named_on_its_own_is_picked_up(transcript: str, target: int) -> None:
+    assert commands(transcript) == [(Action.CONFIRM_PRODUCT, target)]
+
+
+def test_several_products_in_one_breath() -> None:
+    assert commands("תה צמחים מרגיע ועוד סבון זית טבעי") == [
+        (Action.CONFIRM_PRODUCT, 5),
+        (Action.CONFIRM_PRODUCT, 2),
+    ]
+
+
+def test_a_quantity_is_read() -> None:
+    result = parse_hands_free("שתי משחות שיניים", ALL_OPEN)
+    assert [(c.target_id, c.quantity) for c in result.commands] == [(3, 2)]
+
+
+@pytest.mark.parametrize("transcript", ["סבון", "זית", "שיניים", "תה", "צמחים", "סרום"])
+def test_one_word_of_a_longer_name_is_a_word_of_the_conversation(transcript: str) -> None:
+    result = parse_hands_free(transcript, ALL_OPEN)
+    assert result.ignored == "unrelated" and not result.commands
+
+
+def test_a_verb_makes_a_short_name_a_request() -> None:
+    assert commands("שמתי סבון") == [(Action.CONFIRM_PRODUCT, 2)]
+
+
+def test_a_name_both_products_share_asks_which() -> None:
+    result = parse_hands_free("שמתי סרום", ALL_OPEN)
+    assert [command.candidates for command in result.commands] == [(1, 4)]
+
+
+def test_a_product_that_is_packed_is_not_a_candidate() -> None:
+    only_orange = OrderContext(LINES, NOTES, open_lines=frozenset({4, 5}))
+    result = parse_hands_free("שמתי סרום", only_orange)
+    assert [(c.target_id, c.candidates) for c in result.commands] == [(4, ())]
+
+
+def test_a_product_that_is_packed_is_reported_not_repacked() -> None:
+    context = OrderContext(LINES, NOTES, open_lines=frozenset({1, 3, 4, 5}))
+    # The command is the same confirmation: the packing service refuses it ("already
+    # confirmed") and the screen says so, which is how a third unit of two is noticed.
+    assert commands("סבון זית טבעי", context) == [(Action.CONFIRM_PRODUCT, 2)]
+    assert commands("סבון זית", OrderContext(LINES, NOTES, open_lines=frozenset())) == [
+        (Action.CONFIRM_PRODUCT, 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "איפה סבון זית?",
+        "מה עם סבון זית",
+        "כמה סבון זית יש",
+        "אין לנו סבון זית",
+        "לא שמתי סבון זית",
+        "בלי סבון זית",
+        "חסר סבון זית",
+        "אופס",
+        "טעות",
+        "מה נשמע אחי, איך היה אתמול",
+        "",
+    ],
+)
+def test_questions_negations_and_chatter_are_left_alone(transcript: str) -> None:
+    result = parse_hands_free(transcript, ALL_OPEN)
+    assert not result.commands, result
+
+
+def test_a_long_sentence_is_a_conversation() -> None:
+    chatter = " ".join(["בוא נדבר על"] * (MAX_WORDS // 3) + ["סבון זית טבעי"])
+    assert len(chatter.split()) > MAX_WORDS
+    assert commands(chatter) == []
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "סיימתי",
+        "סיימתי את ההזמנה",
+        "עבור להזמנה הבאה",
+        "תדפיס מדבקה",
+        "שלוף לי מדבקה",
+        "תדלג על ההזמנה כי הלקוח התקשר",
+        "תשהה את ההזמנה",
+        "חסר לנו סבון זית",
+    ],
+)
+def test_only_packing_is_done_without_being_asked(transcript: str) -> None:
+    result = parse_hands_free(transcript, ALL_OPEN)
+    assert not result.commands, result
+
+
+def test_a_note_needs_a_verb() -> None:
+    assert commands("לעטוף באריזת מתנה") == []
+    assert commands("עטפתי באריזת מתנה") == [(Action.CONFIRM_ORDER_NOTE, 10)]
+    assert commands("ביצעתי את ההערה") == [(Action.CONFIRM_ORDER_NOTE, None)]
+
+
+def test_taking_a_confirmation_back_needs_a_clear_word() -> None:
+    assert commands("תבטל את סבון זית") == [(Action.UNDO_PRODUCT_CONFIRMATION, 2)]
+    assert commands("תבטל את האחרון") == [(Action.UNDO_PRODUCT_CONFIRMATION, None)]
+    assert commands("תבטל") == [(Action.UNDO_PRODUCT_CONFIRMATION, None)]
+    assert commands("בוא תבטל את כל מה שאמרנו קודם על המשלוח של אתמול") == []
+
+
+def test_an_answer_to_the_screens_question_is_taken_where_it_is_heard() -> None:
+    asked = Clarification(Action.CONFIRM_PRODUCT, (1, 4))
+    context = OrderContext(LINES, NOTES, asked, frozenset({1, 2, 3, 4, 5}))
+    assert commands("הכתום", context) == [(Action.CONFIRM_PRODUCT, 4)]
+    assert commands("השני", context) == [(Action.CONFIRM_PRODUCT, 4)]

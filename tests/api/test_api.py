@@ -154,6 +154,36 @@ def test_voice_text_and_audio(client: TestClient) -> None:
     assert heard["transcript"] == "מה עוד חסר?"
 
 
+def test_voice_heard_hands_free_is_read_by_the_hands_free_rules(client: TestClient) -> None:
+    work = client.post("/api/v1/work/next", headers=headers()).json()
+    order = work["fulfillment"]["id"]
+    chatter = {
+        "transcript": "מה נשמע אחי",
+        "utterance_id": "utt-api-hf-0001",
+        "fulfillment_id": order,
+        "hands_free": True,
+    }
+    heard = client.post("/api/v1/voice/text", json=chatter, headers=headers()).json()
+    assert (heard["outcome"], heard["speech"]) == ("ignored", "")
+    # Asked for, a sentence that is not a command is ignored too; the word that differs is the
+    # one that is stricter: a command to complete the order is not taken from the room.
+    complete = {**chatter, "transcript": "סיימתי את ההזמנה", "utterance_id": "utt-api-hf-0002"}
+    assert client.post("/api/v1/voice/text", json=complete, headers=headers()).json()[
+        "outcome"
+    ] == ("ignored")
+    asked = {**complete, "utterance_id": "utt-api-hf-0003", "hands_free": False}
+    assert client.post("/api/v1/voice/text", json=asked, headers=headers()).json()["outcome"] == (
+        "failed"
+    )
+
+    services(client).context.providers.transcriber = FakeTranscriber()
+    files = {"audio": ("clip.wav", b"RIFF", "audio/wav")}
+    form = {"utterance_id": "utt-api-hf-0004", "fulfillment_id": str(order), "hands_free": "true"}
+    audio = client.post("/api/v1/voice/audio", files=files, data=form, headers=headers()).json()
+    # "מה עוד חסר?" is a question about the order: only a press of the button answers it.
+    assert (audio["outcome"], audio["speech"]) == ("ignored", "")
+
+
 def test_shipment_numbers_are_digits(client: TestClient) -> None:
     response = client.post(
         "/api/v1/fulfillments/1/shipment/link", json={"number": "abc123"}, headers=headers()

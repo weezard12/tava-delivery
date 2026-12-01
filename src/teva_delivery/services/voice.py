@@ -9,6 +9,10 @@ order directly: every action goes through the same service as the screen's butto
 A sentence is acted on once: each utterance has an ID (a repeat returns the first answer),
 the same words again within a few seconds are taken as a repeated recognition, and a
 recognition below the confidence threshold is asked again rather than guessed.
+
+Hands-free listening (the microphone stays open) sends every sentence the room produces, so
+it is read by ``parse_hands_free``, which acts on far less, and what it does not act on is
+dropped without a word: no question back, no AI, and no transcript kept.
 """
 
 import logging
@@ -29,6 +33,7 @@ from ..domain.hebrew.commands import (
     ParseResult,
     parse,
 )
+from ..domain.hebrew.hands_free import parse_hands_free
 from ..domain.hebrew.matcher import Target
 from ..domain.hebrew.text import normalize
 from ..domain.identity import Principal
@@ -42,8 +47,8 @@ from ..domain.ports import (
 from ..persistence.models import Fulfillment, ProductAlias, Utterance
 from .confirmation import StoreWriteUnconfirmed
 from .context import Context
-from .packing import ActionInput
-from .presenter import Presenter, active_lines, item_key
+from .packing import ActionInput, amount
+from .presenter import Presenter, active_lines, item_key, line_facts
 from .records import get_fulfillment
 from .views import ActionResult, VoiceResult
 from .work import Work
@@ -59,6 +64,8 @@ AI_ACTIONS = frozenset(
     {Action.CONFIRM_PRODUCT, Action.REPORT_MISSING_INVENTORY, Action.CONFIRM_ORDER_NOTE}
 )
 NOT_HEARD = "לא שמעתי טוב. אפשר לחזור על זה?"
+# What hands-free listening heard and did nothing about.
+OVERHEARD = frozenset({"ignored", "duplicate", "low_confidence"})
 
 # confirm: normal mode refused a command that writes to the real store until a person
 # confirms it on the screen; its result carries what it would write and the request to resend.
@@ -83,6 +90,7 @@ class Voice:
         *,
         utterance_id: str,
         credentials: PrintCredentials,
+        hands_free: bool = False,
     ) -> VoiceResult:
         transcriber = self.context.providers.transcriber
         if transcriber is None:
@@ -102,6 +110,7 @@ class Voice:
             utterance_id=utterance_id,
             confidence=transcript.confidence,
             credentials=credentials,
+            hands_free=hands_free,
         )
 
     def text(
@@ -113,6 +122,7 @@ class Voice:
         utterance_id: str,
         confidence: float | None,
         credentials: PrintCredentials,
+        hands_free: bool = False,
     ) -> VoiceResult:
         if not UTTERANCE_ID.fullmatch(utterance_id):
             raise ServiceError("transcript_invalid")
@@ -144,8 +154,16 @@ class Voice:
                     interpreter="none",
                     results=[],
                 ),
+                hands_free=hands_free,
             )
-        if confidence is not None and confidence < context.settings.stt_min_confidence:
+        floor = context.settings.stt_min_confidence
+        if hands_free:
+            floor = max(floor, context.settings.voice_hands_free_confidence)
+        if (confidence is not None and confidence < floor) or (
+            hands_free and fulfillment_id is None
+        ):
+            # Asked for, a recognition that is too unclear is asked again. Overheard, it is
+            # nobody's business: noise is not a question.
             return self._save(
                 actor,
                 fulfillment_id,
@@ -155,14 +173,19 @@ class Voice:
                 VoiceResult(
                     utterance_id=utterance_id,
                     transcript=transcript,
-                    outcome="low_confidence",
-                    speech=NOT_HEARD,
+                    outcome="ignored" if hands_free else "low_confidence",
+                    speech="" if hands_free else NOT_HEARD,
                     interpreter="none",
                     results=[],
                 ),
+                hands_free=hands_free,
             )
         order_context, interpreter_context = self._order_context(fulfillment_id)
-        parsed = parse(transcript, order_context)
+        parsed = (
+            parse_hands_free(transcript, order_context)
+            if hands_free
+            else parse(transcript, order_context)
+        )
         result = self._run(
             actor,
             fulfillment_id,
@@ -171,8 +194,11 @@ class Voice:
             interpreter_context,
             utterance_id,
             credentials,
+            hands_free=hands_free,
         )
-        return self._save(actor, fulfillment_id, transcript, normalized, confidence, result)
+        return self._save(
+            actor, fulfillment_id, transcript, normalized, confidence, result, hands_free=hands_free
+        )
 
     # Context for the parser.
 
@@ -220,7 +246,8 @@ class Voice:
                     for note in fulfillment.notes
                 ),
             )
-            return OrderContext(line_targets, note_targets, clarification), interpreter
+            open_lines = frozenset(line.id for line in lines if line_facts(line).remaining > 0)
+            return OrderContext(line_targets, note_targets, clarification, open_lines), interpreter
 
     # Running the commands.
 
@@ -233,6 +260,8 @@ class Voice:
         interpreter_context: InterpreterContext,
         utterance_id: str,
         credentials: PrintCredentials,
+        *,
+        hands_free: bool = False,
     ) -> VoiceResult:
         def answer(
             outcome: Outcome,
@@ -259,8 +288,15 @@ class Voice:
         if parsed.ignored:
             return answer("ignored", "", interpreter="none")
         commands = list(parsed.commands)
+        if hands_free and not commands:
+            return answer("ignored", "", interpreter="none")
         interpreter: Literal["rules", "ai", "none"] = "rules"
-        if any(command.unknown for command in commands) and fulfillment_id is not None:
+        # Never for what was only overheard: the sentence would leave for the AI unasked.
+        if (
+            not hands_free
+            and any(command.unknown for command in commands)
+            and fulfillment_id is not None
+        ):
             commands, used = self._ask_ai(transcript, commands, interpreter_context)
             interpreter = "ai" if used else "rules"
         results: list[ActionResult] = []
@@ -361,6 +397,8 @@ class Voice:
         else:
             outcome = "failed"
         speech = " ".join(result.speech for result in results if result.speech)
+        if hands_free and outcome == "executed":
+            speech = hands_free_speech(results) or speech
         return answer(outcome, speech, results, interpreter, navigated_to)
 
     def _question(self, fulfillment_id: int | None, command: Command) -> str:
@@ -466,8 +504,14 @@ class Voice:
         normalized: str,
         confidence: float | None,
         result: VoiceResult,
+        *,
+        hands_free: bool = False,
     ) -> VoiceResult:
         stored = replace_fulfillment(result)
+        # What the room said that had nothing to do with the order is not kept (only what was
+        # acted on, answered or refused is): the screen shows it once, the database never.
+        private = hands_free and result.outcome in OVERHEARD
+        record = stored.model_copy(update={"transcript": ""}) if private else stored
         with self.context.db.session(write=True) as session:
             if session.get(Utterance, result.utterance_id) is None:
                 session.add(
@@ -475,11 +519,11 @@ class Voice:
                         id=result.utterance_id,
                         actor=actor.id,
                         fulfillment_id=fulfillment_id,
-                        transcript=transcript,
-                        normalized=normalized,
+                        transcript="" if private else transcript,
+                        normalized="" if private else normalized,
                         confidence=confidence,
                         outcome=result.outcome,
-                        response=stored.model_dump(mode="json"),
+                        response=record.model_dump(mode="json"),
                         created_at=self.context.now(),
                     )
                 )
@@ -496,6 +540,30 @@ class Voice:
             if fulfillment is not None:
                 result.fulfillment = self.presenter.fulfillment(session, fulfillment, actor)
         return result
+
+
+def hands_free_speech(results: list[ActionResult]) -> str:
+    """What is read aloud after a hands-free confirmation: short, because the microphone is
+    deaf while the screen talks and the next product may already be in the packer's hand."""
+    parts: list[str] = []
+    for result in results:
+        if not result.ok or result.fulfillment is None:
+            continue
+        view = result.fulfillment
+        lines = {line.id: line for line in view.lines}
+        match result.action:
+            case Action.CONFIRM_PRODUCT if line := lines.get(result.data.get("line_id", -1)):
+                part = amount(int(result.data.get("quantity", 1)), line.title)
+                parts.append(f"{part}, עוד {line.remaining}" if line.remaining else part)
+            case Action.CONFIRM_ORDER_NOTE:
+                parts.append("ההוראה אושרה")
+            case Action.UNDO_PRODUCT_CONFIRMATION:
+                parts.append("בוטל")
+            case _:
+                continue
+    if parts and results[-1].fulfillment is not None and results[-1].fulfillment.progress.complete:
+        parts.append("הכול אושר")
+    return ". ".join(parts)
 
 
 def replace_fulfillment(result: VoiceResult) -> VoiceResult:
