@@ -180,6 +180,9 @@ class Settings(BaseSettings):
     stt_token: SecretStr = SecretStr("")
     stt_min_confidence: float = Field(default=0.45, ge=0, le=1)
     voice_duplicate_seconds: float = Field(default=4, ge=0, le=60)
+    # Hands-free listening hears the whole room, so it asks more of a recognition than a
+    # sentence somebody pressed the button for; what falls short is dropped without a word.
+    voice_hands_free_confidence: float = Field(default=0.6, ge=0, le=1)
     voice_transcript_days: int = Field(default=30, ge=1, le=365)
     ai_provider: Literal["none", "anthropic"] = "none"
     anthropic_api_key: SecretStr = SecretStr("")

@@ -116,6 +116,7 @@ def voice_text(
         utterance_id=body.utterance_id,
         confidence=body.confidence,
         credentials=credentials,
+        hands_free=body.hands_free,
     )
 
 
@@ -127,6 +128,7 @@ def voice_audio(
     audio: Annotated[UploadFile, File()],
     utterance_id: Annotated[str, Form(pattern=KEY_PATTERN)],
     fulfillment_id: Annotated[int | None, Form(ge=1)] = None,
+    hands_free: Annotated[bool, Form()] = False,
 ) -> VoiceResult:
     """A short recording, recognised by the local speech service. Audio is not stored."""
     data = audio.file.read(MAX_AUDIO_BYTES + 1)
@@ -139,4 +141,5 @@ def voice_audio(
         audio.content_type or "",
         utterance_id=utterance_id,
         credentials=credentials,
+        hands_free=hands_free,
     )

@@ -61,6 +61,41 @@ One sentence may hold several actions ("שמתי סבון ומשחה"). Each one
 packing service, which refuses what the state does not allow (for example completing with
 products still open), and the answer says what was done and what was not.
 
+## Hands-free listening
+
+A switch on the voice panel keeps the microphone open (the browser cuts the room into
+sentences by the pauses and sends each one as it ends), so the packer's hands stay on the
+products. `/info` says `voice_hands_free: true`, and a screen offers the switch only then: a
+service that does not know the field would read what the room says as if it were asked for. The
+request is the same `/voice/text` or `/voice/audio` with `hands_free` set, and
+the service reads it with `domain/hebrew/hands_free.py`, which acts on far less than a sentence
+somebody pressed the button for, because everything said in the room arrives:
+
+| Heard | Done |
+| --- | --- |
+| A product the order still needs, named on its own or in passing ("סרום שפע", "הנה משחת שיניים") | `confirm_product`. Without a verb the name has to be said (nearly) in full: two words of a three-word name count, one word of it does not. The quantity said ("שתי משחות") counts |
+| A verb and a product ("שמתי סבון") | `confirm_product`, with the usual leniency |
+| A name two open products share | the question, answered by the next sentence ("הכתום", "השני") |
+| A verb and a note ("עטפתי באריזת מתנה", "עשיתי את ההערה") | `confirm_order_note`. A note is never confirmed without a verb |
+| "תבטל את סבון זית", "תבטל את האחרון" | `undo_product_confirmation`. Only a clear word for it: "אופס" and "טעות" are said about anything |
+| A product that is already packed, named again | nothing is changed; the screen says it is already confirmed |
+| A question, a negation ("אין", "לא", "בלי"), a sentence of more than 16 words, anything else | nothing, in silence. Completing, next and previous, skipping, pausing, printing and reporting what is missing wait for the button, the press-to-talk microphone or the keyboard |
+
+Only the products that still have units to pack are candidates, so once the orange serum is
+done "סרום" means the other one without asking.
+
+What is heard and not acted on is private to the screen:
+
+- The recognition must reach `voice_hands_free_confidence` (default 0.6, never below
+  `stt_min_confidence`); below it the sentence is dropped, with no "לא שמעתי טוב".
+- The AI interpreter is never asked, and nothing is answered back for a sentence nobody
+  addressed to the screen.
+- An `ignored`, `duplicate` or low-confidence utterance is stored with an empty transcript
+  (the row and its outcome stay, the words do not). Sentences that were acted on, asked about
+  or refused are kept like any other, for `voice_transcript_days`.
+- What is read aloud is short ("סרום שפע, עוד 1", "הכול אושר"); a refusal is shown, not spoken.
+  The screen does not listen while it speaks, or it would hear its own answer.
+
 ## Acting once
 
 - Each recording or sentence carries an utterance ID; the same ID returns the first answer.

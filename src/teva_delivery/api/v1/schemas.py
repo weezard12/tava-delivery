@@ -46,6 +46,8 @@ class VoiceTextBody(Body):
     utterance_id: str = Field(pattern=KEY_PATTERN)
     fulfillment_id: int | None = Field(default=None, ge=1)
     confidence: float | None = Field(default=None, ge=0, le=1)
+    # Heard by the always-on microphone, not asked for: read by the stricter hands-free rules.
+    hands_free: bool = False
 
 
 class LinkShipmentBody(Body):

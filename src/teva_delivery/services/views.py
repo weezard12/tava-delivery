@@ -384,3 +384,6 @@ class InfoView(BaseModel):
     categories: dict[str, str]
     statuses: dict[str, str]
     voice_examples: list[str]
+    # The service reads what the open microphone hears (``hands_free`` on the voice requests). A
+    # screen newer than the service must not offer it: the service would read it as asked for.
+    voice_hands_free: bool = True
