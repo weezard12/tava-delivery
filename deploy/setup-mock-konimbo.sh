@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the mock Konimbo store next to Konimbo in the production warehouse service (tava-delivery).
+# Run the mock Konimbo store next to Konimbo in the production warehouse service (teva-delivery).
 # An admin then switches the screens between the two on the warehouse settings screen.
 #
 # Run it on the Docker server as a user that can run docker:
@@ -23,7 +23,7 @@
 # the mock Konimbo store") describes the same steps by hand, and how to remove the mock store.
 set -euo pipefail
 
-REPO=weezard12/tava-delivery
+REPO=weezard12/teva-delivery
 POSTGRES=teva-postgres-postgres-1
 SERVICE=teva-delivery-production-delivery-1
 MOCK=teva-delivery-production-konimbo-mock-1

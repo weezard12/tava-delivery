@@ -37,6 +37,7 @@ from ..domain.identity import SYSTEM_ACTOR, Principal
 from ..domain.ports import PostalAddress, ShipmentRequest, ShipmentStatus
 from ..persistence.models import Fulfillment, Job, Shipment
 from .completion import Completion, latest_shipment, primary_order
+from .confirmation import StoreEffect, require
 from .context import Context
 from .records import audit, changed, enqueue, get_fulfillment, present
 
@@ -66,6 +67,13 @@ def request_shipment(
         raise ServiceError(
             "shipment_uncertain" if current.state == ShipmentState.UNCERTAIN else "shipment_exists"
         )
+    # Normal mode: a person confirms before a real shipment is ordered from Cargo.
+    effect = f"ייווצר משלוח חדש ב-Cargo להזמנה {fulfillment.primary_order_id}."
+    require(
+        session,
+        context,
+        [StoreEffect(target="cargo", order_id=fulfillment.primary_order_id, text=effect)],
+    )
     now = context.now()
     shipment = Shipment(
         fulfillment_id=fulfillment.id,

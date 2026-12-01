@@ -52,6 +52,27 @@ def build_providers(
     return providers
 
 
+def build_safe_providers(settings: Settings, shared: Providers) -> Providers:
+    """Safe mode: the real Konimbo, read only, with the speech and AI of the real one.
+
+    The client refuses every write (``read_only``) and shares the request budget of normal
+    mode's client, because Konimbo counts requests per token. Like the mock store, safe mode
+    never reaches Cargo or the label printer: no shipment is ever made for its orders, so a
+    label fetched for one would belong to someone else.
+    """
+    primary = shared.store
+    budget = (
+        primary.budget if isinstance(primary, KonimboClient) else settings.konimbo_request_budget
+    )
+    return Providers(
+        store=KonimboClient(
+            settings.konimbo_token.get_secret_value(), budget=budget, read_only=True
+        ),
+        transcriber=shared.transcriber,
+        interpreter=shared.interpreter,
+    )
+
+
 def build_mock_providers(settings: Settings, shared: Providers) -> Providers:
     """The mock Konimbo store, with the speech and AI of the real one but no Cargo or printer.
 

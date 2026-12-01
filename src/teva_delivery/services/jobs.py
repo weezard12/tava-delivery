@@ -31,8 +31,10 @@ from .completion import (
     PURPOSE_TRANSMIT,
     Completion,
     jobs_with,
+    store_effect,
     usable_shipment,
 )
+from .confirmation import require
 from .context import Context
 from .records import audit, changed, get_fulfillment, present
 from .shipments import Shipments
@@ -110,8 +112,12 @@ class StoreJobs:
                     return
                 payload["comment"] = f"{summary} {payload['marker']}"
                 job.payload = payload
-            if job.dry_run:
+            if job.dry_run or context.read_only:
+                # Kept, never sent. Safe mode never writes, whatever the job says.
+                job.dry_run = True
                 finish(job, JobState.SUCCEEDED, now, {"dry_run": True})
+                if context.read_only:
+                    self._simulate(session, job, payload)
                 audit(
                     session,
                     "konimbo.dry_run",
@@ -167,6 +173,14 @@ class StoreJobs:
             finish(job, JobState.SUCCEEDED, now, {"status": order.status_title})
             self._record_status(session, job, order)
             self.completion.after_store_job(session, job)
+
+    def _simulate(self, session: Session, job: Job, payload: dict[str, Any]) -> None:
+        """Safe mode: the order's status changes in the safe database as Konimbo's would."""
+        if job.order_id is None or not payload.get("changes_state"):
+            return
+        order = session.get(Order, job.order_id)
+        if order is not None:
+            order.status_title = str(payload["title"])
 
     def _record_status(self, session: Session, job: Job, store_order: StoreOrder) -> None:
         if job.order_id is None:
@@ -343,13 +357,27 @@ class StoreJobs:
             ) and job.state in (JobState.FAILED, JobState.UNCERTAIN)
             if not retryable:
                 raise ServiceError("job_not_retryable")
+            dry_run = job.dry_run and context.store_dry_run
+            if job.kind != JobKind.KONIMBO_FIND_SHIPMENT and not dry_run:
+                # Normal mode: another try writes to the real store, so a person confirms it.
+                require(
+                    session,
+                    context,
+                    [
+                        store_effect(
+                            job.payload.get("purpose"),
+                            str(job.payload.get("order_id", job.order_id or "")),
+                            str(job.payload.get("title", "")),
+                        )
+                    ],
+                )
             now = context.now()
             job.state = JobState.PENDING
             job.attempts = 0
             job.run_after = now
             job.finished_at = None
             job.updated_at = now
-            job.dry_run = job.dry_run and context.store_dry_run
+            job.dry_run = dry_run
             audit(
                 session,
                 "job.retried",

@@ -25,11 +25,16 @@ KONIMBO_URL = "https://api.konimbo.co.il/v1"
 SQLITE_FILES = {
     "demo": "delivery.sqlite3",
     "konimbo": "delivery.sqlite3",
+    "safe": "delivery-safe.sqlite3",
     "mock": "delivery-mock.sqlite3",
 }
 
-# Where orders come from: the demo store (demo mode), Konimbo, or the mock Konimbo store.
-type StoreKind = Literal["demo", "konimbo", "mock"]
+# Where orders come from, each with a database of its own: the demo store (demo mode), and in
+# live mode the three modes an admin chooses between on the settings screen:
+#   mock     the mock Konimbo store (teva_delivery.mock_konimbo): invented orders, no API key;
+#   safe     the real Konimbo, read only: its writes are kept in the safe database, never sent;
+#   konimbo  normal mode: the real Konimbo with writes, each confirmed by a person first.
+type StoreKind = Literal["demo", "konimbo", "safe", "mock"]
 
 
 class ShippingRule(BaseModel):
@@ -88,7 +93,15 @@ class Settings(BaseSettings):
 
     # Konimbo, the store. Konimbo stays the source of every commercial fact.
     konimbo_token: SecretStr = SecretStr("")
+    # Normal mode, the only one that writes to Konimbo, can be chosen only when this is true.
+    # Until then the token is used read only, in safe mode. Turning it off takes the screens
+    # out of normal mode at the next start.
     konimbo_writes: bool = False
+    # Safe mode's own database: real orders, the packing done on them, and the writes that
+    # were kept instead of sent. Never Konimbo's (normal mode's) database.
+    konimbo_safe_database: str = Field(
+        default="delivery_safe", min_length=1, max_length=63, pattern=r"^[a-z_][a-z0-9_]*$"
+    )
     # Live mode only: the mock Konimbo store (teva_delivery.mock_konimbo) next to the real one,
     # for tests and trials, with invented orders in a database of its own. An admin switches
     # the screens between the two on the settings screen. Writes to the mock are always on.
@@ -258,6 +271,11 @@ class Settings(BaseSettings):
             raise ValueError("TEVA_KONIMBO_MOCK_URL requires TEVA_KONIMBO_MOCK_TOKEN.")
         if self.konimbo_mock_database == self.postgres_database:
             raise ValueError("TEVA_KONIMBO_MOCK_DATABASE must differ from TEVA_POSTGRES_DATABASE.")
+        if self.konimbo_safe_database in (self.postgres_database, self.konimbo_mock_database):
+            raise ValueError(
+                "TEVA_KONIMBO_SAFE_DATABASE must differ from TEVA_POSTGRES_DATABASE and "
+                "TEVA_KONIMBO_MOCK_DATABASE."
+            )
         if self.ai_provider == "anthropic" and not self.anthropic_api_key.get_secret_value():
             raise ValueError("TEVA_AI_PROVIDER=anthropic requires TEVA_ANTHROPIC_API_KEY.")
         return self
@@ -271,15 +289,16 @@ class Settings(BaseSettings):
         return self.database_url_for("demo" if self.mode == "demo" else "konimbo")
 
     def database_url_for(self, store: StoreKind) -> URL | Path:
-        """The database of one store's orders. The mock store never shares Konimbo's."""
+        """The database of one store's orders. No two stores ever share one."""
         if self.postgres_configured:
+            names = {"mock": self.konimbo_mock_database, "safe": self.konimbo_safe_database}
             return URL.create(
                 "postgresql+psycopg",
                 username=self.postgres_user,
                 password=self.postgres_password.get_secret_value(),
                 host=self.postgres_host,
                 port=self.postgres_port,
-                database=self.konimbo_mock_database if store == "mock" else self.postgres_database,
+                database=names.get(store, self.postgres_database),
                 query={"sslmode": self.postgres_sslmode},
             )
         return self.data_dir / SQLITE_FILES[store]
@@ -291,6 +310,11 @@ class Settings(BaseSettings):
     @property
     def konimbo_configured(self) -> bool:
         return bool(self.konimbo_token.get_secret_value())
+
+    @property
+    def konimbo_safe_configured(self) -> bool:
+        """Safe mode runs next to normal mode whenever Konimbo has a token (live mode only)."""
+        return self.mode == "live" and self.konimbo_configured
 
     @property
     def konimbo_mock_configured(self) -> bool:

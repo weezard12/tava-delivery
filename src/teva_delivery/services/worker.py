@@ -30,6 +30,8 @@ class Task:
     interval: float
     run: Callable[[], object]
     due: datetime | None = field(default=None)
+    # The task runs only while this holds; it is due at once when it holds again.
+    when: Callable[[], bool] | None = None
 
 
 class Worker:
@@ -94,6 +96,8 @@ class Worker:
     def run_tasks(self) -> None:
         now = self.context.now()
         for task in self.tasks:
+            if task.when is not None and not task.when():
+                continue
             if task.due is not None and task.due > now:
                 continue
             task.due = now + timedelta(seconds=task.interval)

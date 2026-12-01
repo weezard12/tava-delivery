@@ -1,9 +1,11 @@
-"""Request IDs and the access log.
+"""Request IDs, the store-write confirmation and the access log.
 
 Each request gets an ID, taken from a well-formed ``X-Request-ID`` header (as a proxy
 may set) or generated. It is returned in the response header and attached to every log
-line written while the request runs. The access log records the method, path, status
-and duration, never the query string.
+line written while the request runs. ``X-Teva-Confirm-Store: yes`` says the person confirmed
+the writes to the real store this request makes (normal mode, ``services/confirmation.py``);
+without it such a request is rolled back and answered ``store_write_unconfirmed``. The access
+log records the method, path, status and duration, never the query string.
 """
 
 import logging
@@ -15,6 +17,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..core.logging import request_id
+from ..services.confirmation import CONFIRM_HEADER, request_scope
 
 REQUEST_ID_HEADER = "x-request-id"
 _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -22,6 +25,14 @@ _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 QUIET_PATHS = frozenset({"/healthz", "/livez"})
 
 access_log = logging.getLogger("teva_delivery.access")
+
+
+def confirmed_store_writes(scope: Scope) -> bool:
+    """The person confirmed that this request may write to the real store (normal mode)."""
+    return any(
+        name == CONFIRM_HEADER.encode() and value.strip().lower() in (b"yes", b"true", b"1")
+        for name, value in scope.get("headers", ())
+    )
 
 
 def incoming_request_id(scope: Scope) -> str:
@@ -57,7 +68,9 @@ class RequestContextMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, send_with_id)
+            # Every request from a screen is checked before it writes to the real store.
+            with request_scope(confirmed=confirmed_store_writes(scope)):
+                await self.app(scope, receive, send_with_id)
         finally:
             method, path = scope.get("method", ""), scope.get("path", "")
             duration_ms = round((perf_counter() - started) * 1000)

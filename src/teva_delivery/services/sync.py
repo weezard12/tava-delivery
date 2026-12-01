@@ -23,6 +23,8 @@ from ..domain.enums import (
     Category,
     EventKind,
     FulfillmentState,
+    JobKind,
+    JobState,
     LineKind,
     NoteKind,
     NoteSource,
@@ -36,6 +38,7 @@ from ..domain.ports import StoreOrder
 from ..persistence.models import (
     DuplicateReview,
     Fulfillment,
+    Job,
     Line,
     Note,
     Order,
@@ -85,6 +88,8 @@ def items_signature(order: StoreOrder) -> str:
 class Sync:
     def __init__(self, context: Context) -> None:
         self.context = context
+        # Safe mode: the status each order has after the writes kept instead of sent.
+        self._simulated: dict[str, tuple[str, datetime]] = {}
 
     # The import.
 
@@ -115,6 +120,7 @@ class Sync:
         with context.db.session(write=True) as session:
             if seen:
                 self._claim_store(session)
+            self._simulated = self._simulated_statuses(session)
             for order in seen.values():
                 outcome = self._upsert(session, order, config)
                 counts[outcome] += 1
@@ -212,10 +218,42 @@ class Sync:
         changed(session, self.context.events, fulfillment, now)
         return "updated"
 
+    def _simulated_statuses(self, session: Session) -> dict[str, tuple[str, datetime]]:
+        if not self.context.read_only:
+            return {}
+        jobs = session.scalars(
+            select(Job)
+            .where(
+                Job.kind == JobKind.KONIMBO_STATUS,
+                Job.state == JobState.SUCCEEDED,
+                Job.dry_run.is_(True),
+                Job.order_id.is_not(None),
+                Job.finished_at.is_not(None),
+            )
+            .order_by(Job.finished_at, Job.id)
+        ).all()
+        simulated: dict[str, tuple[str, datetime]] = {}
+        for job in jobs:
+            if job.order_id and job.finished_at and job.payload.get("changes_state"):
+                simulated[job.order_id] = (str(job.payload["title"]), job.finished_at)
+        return simulated
+
+    def _status_shown(self, store_order: StoreOrder) -> str | None:
+        """Konimbo's status, or in safe mode the one a kept write gave the order since."""
+        kept = self._simulated.get(store_order.id)
+        if kept is None:
+            return store_order.status_title
+        title, at = kept
+        changes = [status.created_at for status in store_order.statuses if status.created_at]
+        if changes and max(changes) > at:
+            # Someone changed the order in Konimbo after that: Konimbo's status counts again.
+            return store_order.status_title
+        return title
+
     def _copy(self, row: Order, store_order: StoreOrder, now: datetime) -> None:
         row.store_created_at = store_order.created_at
         row.synced_at = now
-        row.status_title = store_order.status_title
+        row.status_title = self._status_shown(store_order)
         row.payment_status = store_order.payment_status
         row.customer_name = store_order.customer_name
         row.phone = store_order.phone

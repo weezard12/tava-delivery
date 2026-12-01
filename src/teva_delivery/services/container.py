@@ -57,8 +57,19 @@ def build_services(context: Context) -> Services:
             JobKind.CARGO_CREATE_SHIPMENT: shipments.run_create,
         },
         [
-            Task("konimbo.import", settings.sync_interval_seconds, sync.run),
-            Task("cargo.status", settings.cargo_status_sync_minutes * 60, shipments.sync_statuses),
+            # Only the store the screens serve imports: safe and normal mode share one token.
+            Task(
+                "konimbo.import",
+                settings.sync_interval_seconds,
+                sync.run,
+                when=lambda: context.serving(),
+            ),
+            Task(
+                "cargo.status",
+                settings.cargo_status_sync_minutes * 60,
+                shipments.sync_statuses,
+                when=lambda: context.serving(),
+            ),
             Task("work.pause_abandoned", 300, work.pause_abandoned),
             Task("purge", 3600, lambda: purge(context)),
         ],

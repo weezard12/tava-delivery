@@ -235,3 +235,42 @@ def test_next_page() -> None:
     )
     assert next_page(header) == 3
     assert next_page(None) is None
+
+
+def test_a_read_only_client_reads_and_never_writes() -> None:
+    sent: list[str] = []
+
+    def konimbo(request: httpx.Request) -> httpx.Response:
+        sent.append(request.method)
+        return httpx.Response(200, json=order())
+
+    store = KonimboClient(TOKEN, budget=50, transport=httpx.MockTransport(konimbo), read_only=True)
+    assert store.get_order("100").id == "100"
+    with pytest.raises(ProviderError) as refused:
+        store.append_status("100", title="ממתין לאיסוף", comment="", username="מחסן")
+    assert (refused.value.code, refused.value.sent) == ("konimbo_read_only", False)
+    # Below the client too: the transport refuses any request that is not a read.
+    for method in ("PUT", "POST", "PATCH", "DELETE"):
+        with pytest.raises(ProviderError) as blocked:
+            store._client.request(method, "/orders/100", json={"order": {}})
+        assert blocked.value.code == "konimbo_read_only"
+    assert sent == ["GET"]
+    store.close()
+
+
+def test_two_clients_of_one_token_share_its_budget() -> None:
+    def konimbo(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=order())
+
+    normal = KonimboClient(TOKEN, budget=5, transport=httpx.MockTransport(konimbo))
+    safe = KonimboClient(
+        TOKEN, budget=normal.budget, transport=httpx.MockTransport(konimbo), read_only=True
+    )
+    for _ in range(3):
+        normal.get_order("100")
+    assert safe.requests_left == 2
+    safe.get_order("100")
+    safe.get_order("100")
+    with pytest.raises(ProviderError) as limited:
+        normal.get_order("100")
+    assert limited.value.code == "konimbo_rate_limited"

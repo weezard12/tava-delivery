@@ -13,7 +13,11 @@ from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import Settings
 from teva_delivery.core.logging import configure_logging, request_id
 from teva_delivery.providers.cargo import CargoClient
-from teva_delivery.providers.factory import build_providers, close_providers
+from teva_delivery.providers.factory import (
+    build_providers,
+    build_safe_providers,
+    close_providers,
+)
 from teva_delivery.providers.interpreter import ClaudeInterpreter
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.providers.printer import PrinterClient
@@ -47,6 +51,9 @@ def settings(**values: Any) -> Settings:
         {"timezone": "Mars/Olympus"},
         {"sync_interval_seconds": 5},
         {"ai_provider": "anthropic"},
+        {**LIVE, "konimbo_safe_database": "delivery"},
+        {**LIVE, "konimbo_safe_database": "delivery_mock"},
+        {**LIVE, "konimbo_safe_database": "delivery; drop"},
     ],
 )
 def test_invalid_settings_are_refused(values: dict[str, Any]) -> None:
@@ -114,6 +121,29 @@ def test_live_providers_are_built_only_when_configured(tmp_path: Path) -> None:
     assert isinstance(full.transcriber, SpeechClient)
     assert isinstance(full.interpreter, ClaudeInterpreter)
     close_providers(full)
+
+
+def test_safe_mode_has_a_read_only_client_and_a_database_of_its_own(tmp_path: Path) -> None:
+    live = settings(**LIVE, konimbo_token="t", data_dir=tmp_path)
+    assert live.konimbo_safe_configured
+    assert not settings(**LIVE).konimbo_safe_configured
+    assert not settings(konimbo_token="t").konimbo_safe_configured
+    names = {
+        store: getattr(live.database_url_for(store), "database", None)
+        for store in ("konimbo", "safe", "mock")
+    }
+    assert names == {"konimbo": "delivery", "safe": "delivery_safe", "mock": "delivery_mock"}
+    local = settings(konimbo_token="t", data_dir=tmp_path)
+    assert local.database_url_for("safe") == tmp_path / "delivery-safe.sqlite3"
+
+    shared = build_providers(live, ManualClock(), lambda: None)  # type: ignore[arg-type, return-value]
+    safe = build_safe_providers(live, shared)
+    assert isinstance(shared.store, KonimboClient) and isinstance(safe.store, KonimboClient)
+    assert safe.store.read_only and not shared.store.read_only
+    assert safe.store.budget is shared.store.budget
+    assert (safe.carrier, safe.printer) == (None, None)
+    close_providers(safe)
+    close_providers(shared)
 
 
 def test_json_logs_carry_the_request_id() -> None:

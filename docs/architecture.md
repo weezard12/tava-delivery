@@ -27,10 +27,13 @@ teva-frontend (warehouse module) ──/services/delivery/──▶ teva-deliver
 - `services/`: the use cases. `work` (queue, claiming, navigation), `packing` (actions),
   `voice`, `completion` (what happens after packing), `shipments`, `printing`, `jobs` (Konimbo
   writes and finding the shipment number), `sync` (the import), `duplicates`, `aliases`,
-  `overview` (readiness, settings), `worker` (the outbox runner), and `stores`: with the mock
-  Konimbo store next to Konimbo (live mode, `TEVA_KONIMBO_MOCK_URL`), each store has its own
-  database, providers, services and worker, and the screens serve the one an admin chose
-  (`docs/konimbo.md`, "The mock store").
+  `overview` (readiness, settings), `worker` (the outbox runner), `stores` and `confirmation`.
+  In live mode up to three stores run side by side, the modes an admin chooses between: the
+  mock Konimbo store (`TEVA_KONIMBO_MOCK_URL`), safe mode (the real Konimbo through a
+  read-only client) and normal mode. Each has its own database, providers, services and
+  worker, and the screens serve the one an admin chose. In normal mode a request that would
+  write to the store is rolled back until the person confirms it (`confirmation`;
+  `docs/konimbo.md`, "The three modes").
 - `api/`: FastAPI routers, the request-ID middleware and the error handlers.
 
 ## A packing unit
@@ -67,6 +70,12 @@ the history of every order is kept.
   the shipment linked to this order (`shipment_<number>_…pdf`), or nothing is printed. A
   shipment number belongs to one order only. A print that may have happened is never repeated
   without an explicit reprint.
+- **Confirmed writes to the real store.** In normal mode, a request that would add a Konimbo
+  write or a Cargo shipment registers a check that runs before its transaction commits; unless
+  the request carries `X-Teva-Confirm-Store: yes`, the check rolls the whole transaction back
+  and answers `409 store_write_unconfirmed` with what would change. The screen asks the person
+  and sends the same request again. The gate is on the server, so no screen can skip it. In
+  safe mode the client cannot write at all: its transport refuses everything but reads.
 
 ## Live updates
 

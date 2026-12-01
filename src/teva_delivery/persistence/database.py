@@ -82,8 +82,9 @@ class Database:
     def session(self, *, write: bool = False) -> Iterator[Session]:
         """A unit of work: committed when the block ends, rolled back when it raises.
 
-        Callbacks in ``session.info["after_commit"]`` run once the commit succeeded, so a
-        screen is never told about a change that was rolled back.
+        Checks in ``session.info["before_commit"]`` run when the block ends; one that raises
+        rolls the whole unit back. Callbacks in ``session.info["after_commit"]`` run once the
+        commit succeeded, so a screen is never told about a change that was rolled back.
         """
         with (
             self.engine.connect().execution_options(write=write) as connection,
@@ -91,6 +92,8 @@ class Database:
         ):
             with session.begin():
                 yield session
+                for check in session.info.pop("before_commit", ()):
+                    check()
             for callback in session.info.pop("after_commit", ()):
                 try:
                     callback()
@@ -103,3 +106,8 @@ class Database:
 
 def after_commit(session: Session, callback: Callable[[], None]) -> None:
     session.info.setdefault("after_commit", []).append(callback)
+
+
+def before_commit(session: Session, check: Callable[[], None]) -> None:
+    """Run ``check`` when the unit of work ends; if it raises, nothing is committed."""
+    session.info.setdefault("before_commit", []).append(check)

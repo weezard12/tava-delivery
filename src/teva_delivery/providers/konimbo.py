@@ -7,7 +7,10 @@ for; any field that comes back unasked is dropped by the parser and never stored
 
 Konimbo allows 100 requests per 10 minutes per token and answers 401 both for a bad token and
 for a blocked one. The client keeps its own budget below that, so the warehouse never gets
-the store's token blocked.
+the store's token blocked. Two clients of one token (safe and normal mode) share one budget.
+
+A read-only client (safe mode) cannot write at all: ``append_status`` refuses, and below it
+the HTTP transport refuses every request that is not a GET before anything leaves the process.
 """
 
 import logging
@@ -38,6 +41,7 @@ ITEM_FIELDS = "id,title,images"
 WINDOW_SECONDS = 600
 MAX_PAGES = 50
 TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+READ_METHODS = frozenset({"GET", "HEAD"})
 
 
 def _text(value: object, limit: int = 500) -> str | None:
@@ -198,18 +202,41 @@ class RequestBudget:
                 self._sent.append(now)
 
 
+class ReadOnlyTransport(httpx.BaseTransport):
+    """Sends GET and HEAD requests only. Anything else is refused before it leaves the process."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method not in READ_METHODS:
+            logger.error(
+                "A write to Konimbo was refused: this client is read only",
+                extra={"event": {"code": "konimbo_read_only", "method": request.method}},
+            )
+            raise ProviderError("konimbo_read_only", sent=False)
+        return self._inner.handle_request(request)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
 class KonimboClient:
     def __init__(
         self,
         token: str,
         *,
-        budget: int,
+        budget: int | RequestBudget,
         transport: httpx.BaseTransport | None = None,
         base_url: str = BASE_URL,
         clock: Callable[[], float] = time.monotonic,
+        read_only: bool = False,
     ) -> None:
         self._token = token
-        self._budget = RequestBudget(budget, clock)
+        self._budget = budget if isinstance(budget, RequestBudget) else RequestBudget(budget, clock)
+        self.read_only = read_only
+        if read_only:
+            transport = ReadOnlyTransport(transport or httpx.HTTPTransport(trust_env=False))
         self._client = httpx.Client(
             base_url=base_url,
             timeout=TIMEOUT,
@@ -222,6 +249,11 @@ class KonimboClient:
     @property
     def requests_left(self) -> int:
         return self._budget.left
+
+    @property
+    def budget(self) -> RequestBudget:
+        """The token's request budget, for another client of the same token to share."""
+        return self._budget
 
     def close(self) -> None:
         self._client.close()
@@ -341,6 +373,8 @@ class KonimboClient:
     def append_status(
         self, order_id: str, *, title: str, comment: str, username: str
     ) -> StoreOrder:
+        if self.read_only:
+            raise ProviderError("konimbo_read_only", sent=False)
         status: dict[str, str] = {"status_option_title": title, "username": username}
         if comment:
             status["comment"] = comment

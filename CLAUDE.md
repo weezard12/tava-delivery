@@ -21,8 +21,9 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
   Claude, and the demo providers; `factory.py` builds what the settings configure.
 - `src/teva_delivery/services/` - the use cases (`work`, `packing`, `voice`, `completion`,
   `shipments`, `printing`, `jobs`, `sync`, `duplicates`, `aliases`, `overview`, `worker`),
-  `container.py`, which wires them, and `stores.py`: the mock Konimbo store next to Konimbo,
-  each with its own database and services, and the one the screens serve.
+  `container.py`, which wires them, `stores.py`: the three Konimbo modes (the mock store,
+  safe mode, normal mode), each with its own database and services, and the one the screens
+  serve, and `confirmation.py`: normal mode's confirmation before a write to the real store.
 - `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`),
   dependencies (sign-in), error handlers, the request-ID middleware.
 - `src/teva_delivery/mock_konimbo/` - a mock Konimbo store for tests and trials (its own
@@ -64,7 +65,10 @@ SQLite and PostgreSQL.
   locks candidates one at a time with `SKIP LOCKED`. Keep the PostgreSQL concurrency test
   passing.
 - **Live mode is safe by default.** `konimbo_writes` and `cargo_writes` are off until set; a job
-  in test mode is recorded, not sent. Tests never call a live service.
+  in test mode is recorded, not sent. Safe mode never writes: its Konimbo client refuses all but
+  reads, and it has no Cargo or printer. Normal mode needs `konimbo_writes`, is never chosen by
+  itself while another mode runs, and a request that adds a store write calls
+  `confirmation.require`, so it is rolled back until the person confirms. Tests never call a live service.
 - **Never log or expose sensitive content.** Logs carry request IDs, job and order IDs, codes and
   counts. Never customer names, phones, addresses, e-mails, tokens, cookies, label links, voice
   audio or provider error bodies. Secrets are `SecretStr`. The AI sees product names,

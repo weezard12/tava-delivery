@@ -153,6 +153,17 @@ jobs:
           [[ $konimbo -eq 0 ]]
           "${compose[@]}" exec -T konimbo-mock python -m teva_delivery.mock_konimbo add 2
           "${compose[@]}" exec -T konimbo-mock python -m teva_delivery.mock_konimbo list
+      - name: Create safe mode's database the way the deploy does
+        run: |
+          printf '%s\n' 'TEVA_KONIMBO_TOKEN=ci-only-not-a-token' 'TEVA_POSTGRES_HOST=ci-postgres' \
+            'TEVA_POSTGRES_USER=delivery' > "$RUNNER_TEMP/safe.env"
+          export TEVA_POSTGRES_CONTAINER=ci-postgres
+          bash deploy/ensure-safe-database.sh "$RUNNER_TEMP/safe.env" | tee "$RUNNER_TEMP/first.log"
+          grep -q 'Created safe mode' "$RUNNER_TEMP/first.log"
+          bash deploy/ensure-safe-database.sh "$RUNNER_TEMP/safe.env" | grep -q 'delivery_safe exists'
+          owner=$(docker exec ci-postgres psql --username delivery --dbname delivery --tuples-only --no-align \
+            --command "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'delivery_safe'")
+          [[ $owner == delivery ]]
       - name: Show the live-mode container log
         if: failure()
         env:
@@ -273,6 +284,9 @@ jobs:
           TEVA_MODE: ${{ contains(fromJSON('["main","master"]'), github.ref_name) && 'live' || 'demo' }}
           # The Docker network of the PostgreSQL container. Defaults to teva-db.
           TEVA_DB_NETWORK: ${{ vars.TEVA_DB_NETWORK }}
+          # The PostgreSQL container, for creating safe mode's database. Defaults to
+          # teva-postgres-postgres-1.
+          TEVA_POSTGRES_CONTAINER: ${{ vars.TEVA_POSTGRES_CONTAINER }}
           RUNTIME_ENV: ${{ secrets.RUNTIME_ENV }}
           TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -323,6 +337,11 @@ jobs:
               exit 1
             fi
             export KONIMBO_MOCK_TOKEN
+          fi
+          # Safe mode (a Konimbo token) keeps its orders in a database of its own: create it
+          # when it is missing. Without it the service still starts, with safe mode unavailable.
+          if [[ $TEVA_MODE == live ]]; then
+            DOCKER="docker --context rimon" bash deploy/ensure-safe-database.sh deploy/runtime.env
           fi
           # --remove-orphans: a service whose file is no longer loaded (the mock store) stops.
           if ! "${compose[@]}" up --build --pull never --wait --wait-timeout 90 --remove-orphans; then
