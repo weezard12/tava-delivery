@@ -25,13 +25,13 @@ from ..domain.identity import SYSTEM_ACTOR, Principal
 from ..domain.ports import StoreOrder
 from ..persistence.models import Fulfillment, Job, Line, Order, Shipment
 from .completion import (
-    OWN_MARKER,
     PURPOSE_FIND,
     PURPOSE_INVENTORY,
     PURPOSE_TRANSMIT,
     Completion,
     jobs_with,
     store_effect,
+    store_numbers,
     usable_shipment,
 )
 from .confirmation import require
@@ -295,21 +295,7 @@ class StoreJobs:
 
     def numbers_in(self, order: StoreOrder, *, since: Any) -> list[str]:
         """Shipment numbers in the order: Konimbo's own history lines and tracking fields."""
-        config = self.context.config()
-        texts: list[str] = []
-        for status in order.statuses:
-            if not status.comment or OWN_MARKER in status.comment:
-                continue
-            if since is not None and status.created_at is not None and status.created_at < since:
-                continue
-            texts.append(status.comment)
-        texts.extend(order.references)
-        found: list[str] = []
-        for text in texts:
-            for number in config.shipment_numbers(text):
-                if number not in found and number != order.id:
-                    found.append(number)
-        return found
+        return store_numbers(self.context.config(), order, since=since)
 
     def _sent_at(self, session: Session, fulfillment: Fulfillment) -> Any:
         """When the order was sent to Cargo, if this service sent it."""

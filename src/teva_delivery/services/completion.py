@@ -10,10 +10,14 @@ Two ways to get the Cargo shipment, chosen on the settings screen:
 * ``konimbo`` (the default): Konimbo's own Cargo integration sends the order to Cargo when its
   status changes. The service sets that status (when packing starts or ends, or never if the
   office does it) and then reads the shipment number back from the Konimbo order.
-* ``cargo``: the service creates the shipment through Cargo's API itself.
+* ``cargo``: the service creates the shipment through Cargo's API itself, and the office no
+  longer sends orders to Cargo. A pickup point order is the exception: Konimbo's order does not
+  say which point the customer chose, so the office still sends it from Konimbo and the service
+  reads the number back, as with the ``konimbo`` source.
 """
 
 import hashlib
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,6 +34,7 @@ from ..domain.enums import (
 )
 from ..domain.errors import message_for
 from ..domain.identity import SYSTEM_ACTOR
+from ..domain.ports import StoreOrder
 from ..persistence.models import Fulfillment, Job, Order, PrintJob, Shipment
 from .confirmation import StoreEffect, require
 from .context import Context
@@ -51,6 +56,27 @@ OWN_MARKER = "[מחסן #"
 def marker_for(key: str) -> str:
     """A short tag written into the Konimbo comment, so a retry can see the first one landed."""
     return f"{OWN_MARKER}{hashlib.sha256(key.encode()).hexdigest()[:10]}]"
+
+
+def store_numbers(
+    config: WarehouseConfig, order: StoreOrder, *, since: datetime | None = None
+) -> list[str]:
+    """Shipment numbers in a Konimbo order: the history lines this service did not write
+    (from ``since`` on, when given) and the tracking fields, read with the number pattern."""
+    texts: list[str] = []
+    for status in order.statuses:
+        if not status.comment or OWN_MARKER in status.comment:
+            continue
+        if since is not None and status.created_at is not None and status.created_at < since:
+            continue
+        texts.append(status.comment)
+    texts.extend(order.references)
+    found: list[str] = []
+    for text in texts:
+        for number in config.shipment_numbers(text):
+            if number not in found and number != order.id:
+                found.append(number)
+    return found
 
 
 def latest_shipment(session: Session, fulfillment_id: int) -> Shipment | None:
@@ -154,6 +180,14 @@ class Completion:
 
     def needs_shipment(self, fulfillment: Fulfillment) -> bool:
         return fulfillment.shipping_profile != ShippingProfile.NONE
+
+    def office_sends(self, fulfillment: Fulfillment, config: WarehouseConfig) -> bool:
+        """With the ``cargo`` source, whether the office still sends this order from Konimbo:
+        a pickup point, which Cargo cannot be asked for without the point the customer chose."""
+        return (
+            config.shipment_source == "cargo"
+            and fulfillment.shipping_profile == ShippingProfile.BOX
+        )
 
     def label_required(self, fulfillment: Fulfillment, config: WarehouseConfig) -> bool:
         """Whether completion waits for the printed label.
@@ -332,6 +366,11 @@ class Completion:
         shipment = usable_shipment(session, fulfillment.id)
         label = self.label_required(fulfillment, config)
         if shipment is None:
+            if self.office_sends(fulfillment, config):
+                # The office sends it from Konimbo; its number is read back from the order.
+                had = bool(jobs_with(session, fulfillment.id, PURPOSE_FIND))
+                self.ensure_find_job(session, fulfillment)
+                return label, not had
             if config.shipment_source == "cargo":
                 from .shipments import request_shipment
 
@@ -425,6 +464,12 @@ class Completion:
         if shipment is None:
             if config.shipment_source == "konimbo":
                 return self._konimbo_shipment_step(session, fulfillment, finishing, config)
+            if self.office_sends(fulfillment, config):
+                return self._find_step(session, fulfillment) or StepView(
+                    key="shipment",
+                    state="pending" if finishing else "waiting",
+                    message="נקודת איסוף: המשרד משדר אותה מקונימבו, ומספר המשלוח ייקרא משם",
+                )
             return self._cargo_pending_step(finishing)
         match ShipmentState(shipment.state):
             case ShipmentState.CREATED | ShipmentState.LINKED:
@@ -453,6 +498,23 @@ class Completion:
                     key="shipment", state="failed", code=code, message=message_for(code)
                 )
 
+    def _find_step(self, session: Session, fulfillment: Fulfillment) -> StepView | None:
+        """Where the search for the shipment number in the Konimbo order stands, if it began."""
+        finds = jobs_with(session, fulfillment.id, PURPOSE_FIND)
+        if not finds:
+            return None
+        last = finds[-1]
+        if last.state in ACTIVE_JOB_STATES:
+            return StepView(
+                key="shipment",
+                state="running",
+                message="מחכה שמספר המשלוח של Cargo יופיע בקונימבו",
+            )
+        if last.state == JobState.FAILED:
+            code = last.last_error or "shipment_not_in_store"
+            return StepView(key="shipment", state="failed", code=code, message=message_for(code))
+        return None
+
     def _cargo_pending_step(self, finishing: bool) -> StepView:
         context = self.context
         if not context.can_create_shipments:
@@ -476,23 +538,12 @@ class Completion:
         config: WarehouseConfig,
     ) -> StepView:
         transmit = jobs_with(session, fulfillment.id, PURPOSE_TRANSMIT)
-        finds = jobs_with(session, fulfillment.id, PURPOSE_FIND)
         if transmit and transmit[-1].state in (JobState.FAILED, JobState.UNCERTAIN):
             code = transmit[-1].last_error or "konimbo_unavailable"
             return StepView(key="shipment", state="failed", code=code, message=message_for(code))
-        if finds:
-            last = finds[-1]
-            if last.state in ACTIVE_JOB_STATES:
-                return StepView(
-                    key="shipment",
-                    state="running",
-                    message="מחכה שמספר המשלוח של Cargo יופיע בקונימבו",
-                )
-            if last.state == JobState.FAILED:
-                code = last.last_error or "shipment_not_in_store"
-                return StepView(
-                    key="shipment", state="failed", code=code, message=message_for(code)
-                )
+        found = self._find_step(session, fulfillment)
+        if found is not None:
+            return found
         if transmit and transmit[-1].state in ACTIVE_JOB_STATES:
             return StepView(key="shipment", state="running", message="שולח את ההזמנה ל-Cargo")
         if config.transmits_at_pickup:

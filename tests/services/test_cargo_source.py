@@ -8,6 +8,8 @@ import pytest
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.domain.enums import Action, FulfillmentState, PrintMode
 from teva_delivery.domain.errors import ProviderError, ServiceError
+from teva_delivery.domain.ports import StoreOrder
+from teva_delivery.providers.demo import DemoStore
 from teva_delivery.services.container import Services
 from teva_delivery.services.views import FulfillmentView
 
@@ -31,6 +33,12 @@ def cargo(tmp_path: Path, clock: ManualClock) -> Iterator[Services]:
     services.sync.run()
     yield services
     services.context.db.dispose()
+
+
+def store(services: Services) -> DemoStore:
+    found = services.context.providers.store
+    assert isinstance(found, DemoStore)
+    return found
 
 
 def carrier(services: Services) -> FlakyCarrier:
@@ -92,13 +100,76 @@ def test_a_refused_shipment_can_be_sent_again(cargo: Services, clock: ManualCloc
     assert cargo.work.show(DANA, view.id).shipment.state == "created"  # type: ignore[union-attr]
 
 
-def test_a_pickup_point_order_needs_its_number_linked(cargo: Services, clock: ManualClock) -> None:
+def test_a_pickup_point_order_is_sent_by_the_office(cargo: Services, clock: ManualClock) -> None:
+    # Konimbo does not say which point the customer chose, so Cargo is not asked: the office
+    # sends the order from Konimbo, and its number is read back from the order.
     view = packed(cargo, "pickup_points")
     settle(cargo, clock)
-    shown = cargo.work.show(DANA, view.id)
-    assert shown.shipment is not None and shown.shipment.error_code == "pickup_point_unknown"
+    waiting = cargo.work.show(DANA, view.id)
+    assert waiting.shipment is None
+    assert steps(waiting)["shipment"] == "running"
+    with pytest.raises(ServiceError) as error:
+        cargo.shipments.create(DANA, view.id)
+    assert error.value.code == "pickup_point_unknown"
+
+    number = store(cargo).transmit(view.orders[0].id)
+    settle(cargo, clock, rounds=12, step=300)
+    shipped = cargo.work.show(DANA, view.id)
+    assert shipped.shipment is not None and shipped.shipment.external_id == number
+    assert carrier(cargo).created == 0
+
+
+def test_a_pickup_point_number_can_be_typed_in(cargo: Services, clock: ManualClock) -> None:
+    view = packed(cargo, "pickup_points")
+    assert steps(cargo.work.show(DANA, view.id))["shipment"] in ("pending", "running")
     cargo.shipments.link(DANA, view.id, "52999999")
     assert cargo.work.show(DANA, view.id).shipment.external_id == "52999999"  # type: ignore[union-attr]
+
+
+def test_an_order_sent_from_konimbo_is_linked_not_sent_again(
+    cargo: Services, clock: ManualClock
+) -> None:
+    # Out of habit, someone pressed שידור in Konimbo before the service ordered the shipment.
+    view = packed(cargo, "urgent")
+    number = store(cargo).transmit(view.orders[0].id)
+    settle(cargo, clock)
+    shipped = cargo.work.show(DANA, view.id)
+    assert shipped.shipment is not None
+    assert (shipped.shipment.external_id, shipped.shipment.state) == (number, "linked")
+    assert carrier(cargo).created == 0
+
+
+def test_a_number_cargo_does_not_confirm_does_not_stop_the_shipment(
+    cargo: Services, clock: ManualClock
+) -> None:
+    view = packed(cargo, "urgent")
+    # The demo Cargo answers that numbers ending in 0000 were cancelled.
+    store(cargo).transmit(view.orders[0].id, 52990000)
+    settle(cargo, clock)
+    shipped = cargo.work.show(DANA, view.id)
+    assert shipped.shipment is not None and shipped.shipment.state == "created"
+    assert carrier(cargo).created == 1
+
+
+def test_konimbo_is_read_again_when_it_did_not_answer(
+    cargo: Services, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    konimbo = store(cargo)
+    read = konimbo.get_order
+    calls: list[str] = []
+
+    def unavailable_once(order_id: str) -> StoreOrder:
+        calls.append(order_id)
+        if len(calls) == 1:
+            raise ProviderError("konimbo_unavailable", retryable=True, sent=False)
+        return read(order_id)
+
+    monkeypatch.setattr(konimbo, "get_order", unavailable_once)
+    view = packed(cargo, "urgent")
+    settle(cargo, clock, rounds=4, step=60)
+    shipped = cargo.work.show(DANA, view.id)
+    assert shipped.shipment is not None and shipped.shipment.state == "created"
+    assert len(calls) >= 2 and carrier(cargo).created == 1
 
 
 def test_self_pickup_needs_no_shipment(cargo: Services, clock: ManualClock) -> None:

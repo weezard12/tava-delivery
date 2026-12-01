@@ -7,7 +7,11 @@ With the ``cargo`` source the service creates it. Cargo has no idempotency key a
 by order, so a duplicate shipment can only be prevented here. Every attempt is a row written
 *before* the request leaves; the request is sent at most once per row; an answer that never
 came makes the row ``uncertain``, and an uncertain row blocks new attempts until a person
-checks Cargo and links the shipment or confirms that none was created.
+checks Cargo and links the shipment or confirms that none was created. Just before a request
+leaves, the Konimbo order is read once more: if the office already sent it to Cargo from
+Konimbo, the number Cargo confirms is linked and no second shipment is ordered. A pickup point
+is never asked for here (Konimbo does not say which point the customer chose); the office
+sends it from Konimbo.
 
 A shipment number is never attached to two packing units.
 """
@@ -36,7 +40,7 @@ from ..domain.errors import ProviderError, ServiceError
 from ..domain.identity import SYSTEM_ACTOR, Principal
 from ..domain.ports import PostalAddress, ShipmentRequest, ShipmentStatus
 from ..persistence.models import Fulfillment, Job, Shipment
-from .completion import Completion, latest_shipment, primary_order
+from .completion import Completion, latest_shipment, primary_order, store_numbers
 from .confirmation import StoreEffect, require
 from .context import Context
 from .records import audit, changed, enqueue, get_fulfillment, present
@@ -58,6 +62,9 @@ def request_shipment(
         raise ServiceError("shipment_not_required")
     if context.config().shipment_source != "cargo":
         raise ServiceError("shipments_by_konimbo")
+    if fulfillment.shipping_profile == ShippingProfile.BOX:
+        # Konimbo's order does not say which pickup point the customer chose.
+        raise ServiceError("pickup_point_unknown")
     if context.providers.carrier is None:
         raise ServiceError("cargo_not_configured")
     if not context.can_create_shipments:
@@ -167,6 +174,8 @@ class Shipments:
     # Worker side.
 
     def run_create(self, job_id: int) -> None:
+        if self._sent_from_store(job_id):
+            return
         context = self.context
         carrier = context.providers.carrier
         with context.db.session(write=True) as session:
@@ -239,6 +248,100 @@ class Shipments:
             )
             self.completion.advance(session, fulfillment)
             changed(session, context.events, fulfillment, now)
+
+    def _sent_from_store(self, job_id: int) -> bool:
+        """Whether the order was already sent to Cargo from Konimbo (its שידור button, out of
+        habit). Read just before a shipment is ordered: a number in the Konimbo order that Cargo
+        confirms is linked instead, and nothing is ordered. True when this job is settled here.
+        """
+        context = self.context
+        store = context.providers.store
+        if store is None:
+            return False
+        with context.db.session() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.state != JobState.RUNNING:
+                return False
+            shipment = session.get(Shipment, job.payload["shipment_id"])
+            if (
+                shipment is None
+                or shipment.state != ShipmentState.REQUESTED
+                or shipment.dispatched_at is not None
+            ):
+                return False
+            shipment_id = shipment.id
+            fulfillment = get_fulfillment(session, shipment.fulfillment_id)
+            order_id = fulfillment.primary_order_id
+            own = {order.id for order in fulfillment.orders}
+            box = fulfillment.shipping_profile == ShippingProfile.BOX
+        try:
+            order = store.get_order(order_id)
+        except ProviderError as error:
+            # Nothing reached Cargo: try again later, as when Cargo itself could not be reached.
+            with context.db.session(write=True) as session:
+                job = present(session.get(Job, job_id, with_for_update=True))
+                shipment = present(session.get(Shipment, shipment_id, with_for_update=True))
+                if job.attempts < job.max_attempts and error.retryable:
+                    self._retry_later(job, error.code)
+                else:
+                    self._failed(session, job, shipment, error.code)
+            return True
+        candidates = [
+            number for number in store_numbers(context.config(), order) if number not in own
+        ]
+        if not candidates:
+            return False
+        with context.db.session() as session:
+            # A number this service already holds (for this order or another) is not this one.
+            taken = set(
+                session.scalars(
+                    select(Shipment.external_id).where(Shipment.external_id.in_(candidates))
+                )
+            )
+        found: list[tuple[str, int | None, ShipmentStatus | None]] = []
+        for number in candidates:
+            if number in taken:
+                continue
+            try:
+                found.append((number, *self.verify(number, box=box)))
+            except ServiceError:
+                continue
+        if not found:
+            return False
+        with context.db.session(write=True) as session:
+            job = present(session.get(Job, job_id, with_for_update=True))
+            shipment = present(session.get(Shipment, shipment_id, with_for_update=True))
+            if (
+                job.state != JobState.RUNNING
+                or shipment.state != ShipmentState.REQUESTED
+                or shipment.dispatched_at is not None
+            ):
+                return True
+            if len(found) > 1:
+                self._failed(session, job, shipment, "shipment_number_ambiguous")
+                return True
+            number, customer_code, status = found[0]
+            fulfillment = get_fulfillment(session, shipment.fulfillment_id, lock=True)
+            try:
+                self.attach(
+                    session,
+                    fulfillment,
+                    number,
+                    source=ShipmentSource.KONIMBO,
+                    actor=SYSTEM_ACTOR,
+                    customer_code=customer_code,
+                    status_code=status.code if status else None,
+                    status_text=status.text if status else None,
+                )
+            except ServiceError as error:
+                self._failed(session, job, shipment, error.code)
+                return True
+            self._finish(job, JobState.SUCCEEDED, {"shipment": number, "linked": True})
+            logger.info(
+                "The order was already sent to Cargo from Konimbo; linked, not sent again",
+                extra={"event": {"job": job_id, "shipment": shipment_id}},
+            )
+        return True
 
     def _after_error(self, job_id: int, shipment_id: int, error: ProviderError) -> None:
         context = self.context
