@@ -132,8 +132,10 @@ from the repository). It reads the running service's settings, asks for the Koni
 when the service has none (typed, not shown, never left in a file), creates `delivery_safe`
 through the PostgreSQL container, stores the new `RUNTIME_ENV` and starts the deploy when the
 GitHub CLI is signed in, or prints what to paste, and waits for safe mode's first import.
-Options: `--new-key` replaces the key, and `--check` only does the waiting. Running it twice is
-safe.
+Options: `--new-key` replaces the key, `--check` only does the waiting, and `--audit` (read only)
+shows what each mode's database and the service's log say about writes: the changes safe mode
+kept instead of sending, every write normal mode ever sent or has waiting, and any request safe
+mode's read-only client refused. Running it twice is safe.
 
 By hand:
 

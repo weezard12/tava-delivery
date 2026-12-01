@@ -9,13 +9,15 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from teva_delivery.app import create_app, services_of, stores_of
 from teva_delivery.core.clock import ManualClock
+from teva_delivery.domain.enums import JobState
 from teva_delivery.mock_konimbo.app import create_app as create_mock_app
 from teva_delivery.mock_konimbo.store import MockStore
 from teva_delivery.persistence.database import Database
-from teva_delivery.persistence.models import AuditEvent, RuntimeSetting
+from teva_delivery.persistence.models import AuditEvent, Job, RuntimeSetting
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.services.context import Providers
 
@@ -409,3 +411,141 @@ def test_without_any_other_store_there_is_nothing_to_switch(
         assert shown["stores"] == []
         status, refused = switch(client, "mock")
         assert (status, refused["code"]) == (409, "store_switch_unavailable")
+
+
+# Safe mode never changes the real store: whatever is done on the screens, and whatever the
+# workers do by themselves meanwhile, only reads reach Konimbo.
+
+
+def not_reads(setup: Setup) -> list[str]:
+    """Every request that reached the (faked) real Konimbo and was not a read."""
+    return [request for request in setup.konimbo_requests if not request.startswith("GET ")]
+
+
+def run_workers(app: FastAPI, setup: Setup, *, minutes: int) -> None:
+    """Every store's worker, as its thread would run it: periodic tasks, then due jobs."""
+    stores = stores_of(app)
+    for _ in range(minutes // 5):
+        setup.clock.advance(300)
+        for stack in stores.all():
+            stack.worker.run_once()
+            stack.worker.drain()
+
+
+def action(client: TestClient, shown: dict[str, str], fulfillment: int, **body: Any) -> Any:
+    response = client.post(f"/api/v1/fulfillments/{fulfillment}/actions", json=body, headers=shown)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_in_safe_mode_nothing_but_a_read_ever_reaches_konimbo(
+    client: TestClient, setup: Setup
+) -> None:
+    app: FastAPI = client.app  # type: ignore[assignment]
+    stores = stores_of(app)
+    assert services_of(app) is stores.safe and stores.safe is not None
+    shown = {**headers(), "X-Teva-Store": "safe"}
+    admin = {**headers(ADMIN_TOKEN), "X-Teva-Store": "safe"}
+    # Two more real orders, imported from the office.
+    setup.konimbo.add(2, status="הזמנה חדשה", seed=11)
+    assert client.post("/api/v1/sync/run", headers=admin).status_code == 200
+
+    # A whole order: claimed, packed and completed (awaiting pickup in Konimbo).
+    first = client.post("/api/v1/work/next", headers=shown).json()["fulfillment"]
+    for line in first["lines"]:
+        action(
+            client,
+            shown,
+            first["id"],
+            action="confirm_product",
+            line_id=line["id"],
+            everything=True,
+        )
+    for note in first["notes"]:
+        if note["requires_confirmation"]:
+            action(client, shown, first["id"], action="confirm_order_note", note_id=note["id"])
+    action(client, shown, first["id"], action="complete_order")
+    # Safe mode has no Cargo and no printer: a label is refused, nothing goes out either.
+    printed = client.post(
+        f"/api/v1/fulfillments/{first['id']}/actions",
+        json={"action": "print_shipping_label"},
+        headers=shown,
+    )
+    assert printed.json()["code"] == "label_printing_unavailable"
+
+    # Another order: items reported missing, then left open, so the worker pauses it by itself
+    # an hour later and records "awaiting inventory".
+    second = client.post("/api/v1/work/next", headers=shown).json()["fulfillment"]
+    line = second["lines"][0]["id"]
+    action(client, shown, second["id"], action="report_missing_inventory", line_id=line)
+    voice = client.post(
+        "/api/v1/voice/text",
+        json={"fulfillment_id": second["id"], "transcript": "מה נשאר", "utterance_id": "utter-01"},
+        headers=shown,
+    )
+    assert voice.status_code == 200
+
+    # The office: a duplicate marked (a note in Konimbo), the status names read from Konimbo,
+    # and a failed write tried again.
+    review = client.get("/api/v1/duplicates", headers=admin).json()[0]
+    duplicate = review["orders"][-1]["id"]
+    decided = client.post(
+        f"/api/v1/duplicates/{review['id']}/decision",
+        json={"decision": "mark_duplicate", "duplicates": [duplicate]},
+        headers=admin,
+    )
+    assert decided.status_code == 200, decided.text
+    assert client.post("/api/v1/settings/discover-statuses", headers=admin).status_code == 200
+    with stores.safe.context.db.session(write=True) as session:
+        job = session.scalars(select(Job).order_by(Job.id)).first()
+        assert job is not None
+        # As if it had been recorded to be sent: safe mode still never sends it.
+        job.state, job.dry_run, failed = JobState.FAILED, False, job.id
+    assert client.post(f"/api/v1/jobs/{failed}/retry", headers=admin).status_code == 204
+
+    # An hour of the workers doing what they do by themselves.
+    run_workers(app, setup, minutes=60)
+
+    # Konimbo was read (the test is not vacuous), and never asked for anything else.
+    assert any(request.startswith("GET /v1/orders") for request in setup.konimbo_requests)
+    assert not_reads(setup) == []
+    with stores.safe.context.db.session() as session:
+        safe_jobs = session.scalars(select(Job)).all()
+        assert all(job.dry_run for job in safe_jobs)
+        purposes = {job.payload.get("purpose") for job in safe_jobs}
+        assert {"awaiting_pickup", "inventory", "note"} <= purposes, purposes
+    # Normal mode, which shares the key, did nothing at all meanwhile.
+    with stores.primary.context.db.session() as session:
+        assert session.scalars(select(Job)).all() == []
+
+
+def test_normal_mode_jobs_wait_while_another_mode_is_on_the_screens(setup: Setup) -> None:
+    app = setup.app(konimbo_status_preparing="בהכנה במחסן")
+    with TestClient(app) as client:
+        stores = stores_of(app)
+        assert switch(client, "konimbo")[0] == 200
+        stores.primary.sync.run()
+        shown = {**headers(), "X-Teva-Store": "konimbo", "X-Teva-Confirm-Store": "yes"}
+        claimed = client.post("/api/v1/work/next", headers=shown)
+        assert claimed.status_code == 200
+        fulfillment = claimed.json()["fulfillment"]
+        order = fulfillment["orders"][0]["id"]
+        line = fulfillment["lines"][0]["id"]
+        action(client, shown, fulfillment["id"], action="report_missing_inventory", line_id=line)
+        # The person confirmed the write, but the admin switched to safe mode before it went.
+        assert switch(client, "safe")[0] == 200
+        assert stores.primary.context.jobs_on_hold
+        assert stores.primary.worker.drain() == 0
+        # An hour later, nothing has gone out: not the confirmed write, nor "awaiting
+        # inventory", which the worker recorded by itself when it paused the abandoned order.
+        run_workers(app, setup, minutes=60)
+        assert not_reads(setup) == []
+        with stores.primary.context.db.session() as session:
+            waiting = session.scalars(select(Job).where(Job.state == JobState.PENDING)).all()
+            assert [job.payload["purpose"] for job in waiting] == ["preparing", "inventory"]
+
+        # Back in normal mode (the screens warn again), the waiting writes go out, in order.
+        assert switch(client, "konimbo")[0] == 200
+        assert not stores.primary.context.jobs_on_hold
+        stores.primary.worker.drain()
+        assert not_reads(setup) == [f"PUT /v1/orders/{order}"] * 2

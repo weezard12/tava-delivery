@@ -7,6 +7,7 @@
 #     bash setup-konimbo-modes.sh            # add the API key (asked, not shown)
 #     bash setup-konimbo-modes.sh --new-key  # replace the API key the service has
 #     bash setup-konimbo-modes.sh --check    # only check that safe mode imports
+#     bash setup-konimbo-modes.sh --audit    # show that nothing was written to Konimbo
 #
 # What it does:
 #   1. Reads the service's current settings from its running container.
@@ -35,11 +36,13 @@ fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 new_key=false
 check_only=false
+audit_only=false
 for arg in "$@"; do
   case $arg in
     --new-key) new_key=true ;;
     --check) check_only=true ;;
-    *) fail "Unknown option $arg. Options: --new-key, --check." ;;
+    --audit) audit_only=true ;;
+    *) fail "Unknown option $arg. Options: --new-key, --check, --audit." ;;
   esac
 done
 
@@ -136,6 +139,64 @@ The screens start in safe mode.
 EOF
 }
 
+# Read only: what each mode's database says was sent to Konimbo and Cargo, and what the
+# service's log says it refused. Nothing is changed and Konimbo is not asked anything.
+WRITES="('konimbo.status', 'konimbo.note', 'cargo.create_shipment')"
+audit() {
+  local primary_db=$1 problems=0 value
+  find_admin
+  say "Which mode the screens serve"
+  value=$(admin_psql "$primary_db" -tAc "SELECT coalesce(value->>'store', '?') FROM runtime_settings
+    WHERE key = 'active_store'" 2>/dev/null || true)
+  echo "Recorded choice: ${value:-none yet (the safest mode: safe mode)}"
+  value=$(admin_psql "$primary_db" -tAc "SELECT count(*) FROM audit_events
+    WHERE action = 'store.switched' AND details->>'store' = 'konimbo'" 2>/dev/null || echo "?")
+  echo "Times an admin chose normal mode: $value"
+
+  say "Safe mode ($SAFE_DB): changes kept in its own database, never sent"
+  value=$(admin_psql "$SAFE_DB" -tAc "SELECT count(*) FROM jobs WHERE kind IN $WRITES" 2>/dev/null ||
+    echo "?")
+  echo "Changes kept (test mode): $value"
+  value=$(admin_psql "$SAFE_DB" -tAc "SELECT count(*) FROM jobs WHERE kind IN $WRITES
+    AND (NOT dry_run OR result->>'dry_run' IS NULL) AND state = 'succeeded'" 2>/dev/null || echo "?")
+  if [[ $value == 0 ]]; then
+    echo "OK: every one of them was finished without a request to Konimbo."
+  else
+    echo "PROBLEM: $value of them finished without the test-mode mark."
+    problems=$((problems + 1))
+  fi
+
+  say "Normal mode ($primary_db): writes to the real Konimbo or Cargo"
+  value=$(admin_psql "$primary_db" -tAc "SELECT count(*) FROM jobs WHERE kind IN $WRITES
+    AND NOT dry_run AND attempts > 0" 2>/dev/null || echo "?")
+  if [[ $value == 0 ]]; then
+    echo "OK: none was ever sent."
+  else
+    echo "Sent or tried: $value (normal mode, each confirmed by a person). By kind and outcome:"
+    admin_psql "$primary_db" -tAc "SELECT kind || ' ' || state || ' ' || count(*) FROM jobs
+      WHERE kind IN $WRITES AND NOT dry_run AND attempts > 0 GROUP BY kind, state" || true
+  fi
+  value=$(admin_psql "$primary_db" -tAc "SELECT count(*) FROM jobs WHERE kind IN $WRITES
+    AND NOT dry_run AND state IN ('pending', 'running')" 2>/dev/null || echo "?")
+  echo "Waiting to be sent: $value (normal mode's writes wait while another mode is on the screens)."
+
+  say "The service's log since it started"
+  value=$(docker logs --since "$(started_at)" "$SERVICE" 2>&1 | grep -c 'konimbo_read_only' || true)
+  if [[ $value == 0 ]]; then
+    echo "OK: safe mode never even tried a request other than a read."
+  else
+    echo "PROBLEM: $value requests were refused by safe mode's read-only client (none was sent)."
+    problems=$((problems + 1))
+  fi
+  echo
+  if ((problems == 0)); then
+    echo "Nothing in safe mode reached the real store."
+  else
+    echo "Send this output to the thread: something tried to write and must be looked at."
+    exit 1
+  fi
+}
+
 running "$POSTGRES" || fail "The PostgreSQL container $POSTGRES is not running."
 running "$SERVICE" || fail "The warehouse service container $SERVICE is not running. Deploy it once first."
 
@@ -147,6 +208,13 @@ setting() { printf '%s\n' "$current" | awk -v key="$1=" 'index($0, key) == 1 { p
 db=$(setting TEVA_KONIMBO_SAFE_DATABASE)
 SAFE_DB=${db:-$SAFE_DB}
 [[ $SAFE_DB =~ ^[a-z_][a-z0-9_]*$ ]] || fail "TEVA_KONIMBO_SAFE_DATABASE ($SAFE_DB) is not a plain database name."
+
+if $audit_only; then
+  primary_db=$(setting TEVA_POSTGRES_DATABASE)
+  [[ $primary_db =~ ^[a-z_][a-z0-9_]*$ ]] || fail "The service has no plain TEVA_POSTGRES_DATABASE."
+  audit "$primary_db"
+  exit 0
+fi
 
 if $check_only; then
   wait_for_safe_mode

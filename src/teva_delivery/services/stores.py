@@ -15,12 +15,15 @@ write meant for a test order must never reach a real order with that number. Saf
 mode read the same Konimbo, but keep what was packed apart, so a test in safe mode is never
 mistaken for real work once normal mode starts.
 
-The screens serve one store at a time, the active one. Every worker keeps running its jobs, so
-a job of another store still finishes against its own store, but only the active store imports
-orders: safe and normal mode share one Konimbo token, whose request budget must not be spent
-twice. The choice is kept in the primary database and survives a restart. With no choice,
-or one that cannot be honoured (that mode is gone, or the choice was made before safe mode
-existed), the screens serve the safest mode: safe mode, then the mock store.
+The screens serve one store at a time, the active one. Only the active store imports orders:
+safe and normal mode share one Konimbo token, whose request budget must not be spent twice.
+The mock store and safe mode keep running their jobs (they never reach the real store), but
+normal mode's jobs wait while another mode is on the screens (``Context.jobs_on_hold``), so
+nothing reaches Konimbo or Cargo until an admin chooses normal mode again.
+
+The choice is kept in the primary database and survives a restart. With no choice, or one
+that cannot be honoured (that mode is gone, or the choice was made before safe mode existed),
+the screens serve the safest mode: safe mode, then the mock store.
 """
 
 import logging

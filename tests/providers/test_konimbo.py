@@ -258,6 +258,51 @@ def test_a_read_only_client_reads_and_never_writes() -> None:
     store.close()
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("PUT", "orders/100", {"order": {"statuses": []}}),
+        ("POST", "orders", {"order": {}}),
+        ("PATCH", "orders/100", {"order": {}}),
+        ("DELETE", "orders/100", None),
+        ("HEAD", "orders/100", None),
+        ("OPTIONS", "orders", None),
+        # A GET that carries a body, or goes anywhere but the three documented reads.
+        ("GET", "orders/100", {"order": {"statuses": []}}),
+        ("GET", "orders/100/statuses", None),
+        ("GET", "orders/abc", None),
+        ("GET", "customers", None),
+        ("GET", "items", None),
+        ("GET", "https://api.konimbo.co.il/v2/orders", None),
+        ("GET", "https://api.konimbo.co.il/orders", None),
+    ],
+)
+def test_a_read_only_client_lets_out_only_the_three_reads(
+    method: str, path: str, body: dict[str, Any] | None
+) -> None:
+    sent: list[str] = []
+
+    def konimbo(request: httpx.Request) -> httpx.Response:
+        sent.append(f"{request.method} {request.url.path}")
+        return httpx.Response(200, json=[] if request.url.path.endswith("/orders") else order())
+
+    store = KonimboClient(TOKEN, budget=50, transport=httpx.MockTransport(konimbo), read_only=True)
+    with pytest.raises(ProviderError) as refused:
+        store._client.request(method, path, params={"token": TOKEN}, json=body)
+    assert (refused.value.code, refused.value.sent) == ("konimbo_read_only", False)
+    assert sent == []
+    # The three reads the service uses still go out, to Konimbo's documented paths.
+    store.get_order("100")
+    list(store.list_orders(None, datetime(2026, 11, 1, tzinfo=UTC)))
+    store.get_product("7")
+    assert sent == [
+        "GET /v1/orders/100",
+        "GET /v1/orders",
+        "GET /v1/items/7",
+    ]
+    store.close()
+
+
 def test_two_clients_of_one_token_share_its_budget() -> None:
     def konimbo(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=order())

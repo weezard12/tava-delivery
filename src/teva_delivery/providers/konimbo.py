@@ -10,10 +10,12 @@ for a blocked one. The client keeps its own budget below that, so the warehouse 
 the store's token blocked. Two clients of one token (safe and normal mode) share one budget.
 
 A read-only client (safe mode) cannot write at all: ``append_status`` refuses, and below it
-the HTTP transport refuses every request that is not a GET before anything leaves the process.
+the HTTP transport lets out only the three reads above (a GET with no body to ``/orders``,
+``/orders/{id}`` or ``/items/{id}``) and refuses anything else before it leaves the process.
 """
 
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -41,7 +43,8 @@ ITEM_FIELDS = "id,title,images"
 WINDOW_SECONDS = 600
 MAX_PAGES = 50
 TIMEOUT = httpx.Timeout(20.0, connect=5.0)
-READ_METHODS = frozenset({"GET", "HEAD"})
+# The only requests a read-only client lets out, below the client's base path.
+READ_PATHS = re.compile(r"/orders(/\d{1,20})?|/items/\d{1,20}")
 
 
 def _text(value: object, limit: int = 500) -> str | None:
@@ -203,15 +206,26 @@ class RequestBudget:
 
 
 class ReadOnlyTransport(httpx.BaseTransport):
-    """Sends GET and HEAD requests only. Anything else is refused before it leaves the process."""
+    """Lets out only Konimbo's three reads: a GET with no body to ``/orders``, ``/orders/{id}``
+    or ``/items/{id}`` below ``base_path``. Anything else is refused before it leaves the
+    process, so safe mode cannot change the store whatever the code above it asks for."""
 
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    def __init__(self, inner: httpx.BaseTransport, base_path: str = "") -> None:
         self._inner = inner
+        self._base_path = base_path.rstrip("/")
+
+    def allows(self, request: httpx.Request) -> bool:
+        path = request.url.path
+        if request.method != "GET" or not path.startswith(self._base_path):
+            return False
+        if request.headers.get("content-length", "0") != "0" or request.content:
+            return False
+        return READ_PATHS.fullmatch(path[len(self._base_path) :]) is not None
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if request.method not in READ_METHODS:
+        if not self.allows(request):
             logger.error(
-                "A write to Konimbo was refused: this client is read only",
+                "A request to Konimbo was refused: this client is read only",
                 extra={"event": {"code": "konimbo_read_only", "method": request.method}},
             )
             raise ProviderError("konimbo_read_only", sent=False)
@@ -236,7 +250,10 @@ class KonimboClient:
         self._budget = budget if isinstance(budget, RequestBudget) else RequestBudget(budget, clock)
         self.read_only = read_only
         if read_only:
-            transport = ReadOnlyTransport(transport or httpx.HTTPTransport(trust_env=False))
+            transport = ReadOnlyTransport(
+                transport or httpx.HTTPTransport(trust_env=False),
+                base_path=httpx.URL(base_url).path,
+            )
         self._client = httpx.Client(
             base_url=base_url,
             timeout=TIMEOUT,

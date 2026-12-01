@@ -77,6 +77,13 @@ class Context:
         return not (self.settings.konimbo_writes or self.normal_mode())
 
     @property
+    def jobs_on_hold(self) -> bool:
+        """Normal mode while the screens serve another mode: its jobs (every one of them
+        reaches Konimbo or Cargo) wait until an admin chooses normal mode again, so nothing
+        reaches the real store while safe mode or the mock store is on the screens."""
+        return self.store_kind == "konimbo" and not self.serving()
+
+    @property
     def confirms_store_writes(self) -> bool:
         """Normal mode: a person's request that would write to Konimbo or Cargo is refused
         until it is sent again confirmed (``services/confirmation.py``)."""

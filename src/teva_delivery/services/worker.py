@@ -3,7 +3,8 @@
 Jobs are claimed with a lease. Jobs for one Konimbo order run one at a time, in the order
 they were recorded, so "awaiting inventory" never overtakes "packing started". A job whose
 lease ran out (the process stopped mid-way) is picked up again and its handler decides what
-is safe: a write that may have been sent is read back before anything is sent again.
+is safe: a write that may have been sent is read back before anything is sent again. Normal
+mode's worker claims nothing while the screens serve another mode (``Context.jobs_on_hold``).
 """
 
 import logging
@@ -108,6 +109,10 @@ class Worker:
 
     def claim(self) -> int | None:
         context = self.context
+        if context.jobs_on_hold:
+            # Normal mode while another mode is on the screens: nothing reaches the real
+            # store or Cargo until an admin chooses normal mode again.
+            return None
         with context.db.session(write=True) as session:
             now = context.now()
             due = session.scalars(
