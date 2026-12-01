@@ -23,7 +23,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..domain.enums import Action, ActionSource, NoteKind
+from ..domain.enums import Action, ActionSource, FulfillmentState, NoteKind
 from ..domain.errors import ProviderError, ServiceError
 from ..domain.hebrew.commands import (
     Clarification,
@@ -159,9 +159,7 @@ class Voice:
         floor = context.settings.stt_min_confidence
         if hands_free:
             floor = max(floor, context.settings.voice_hands_free_confidence)
-        if (confidence is not None and confidence < floor) or (
-            hands_free and fulfillment_id is None
-        ):
+        if confidence is not None and confidence < floor:
             # Asked for, a recognition that is too unclear is asked again. Overheard, it is
             # nobody's business: noise is not a question.
             return self._save(
@@ -180,7 +178,9 @@ class Voice:
                 ),
                 hands_free=hands_free,
             )
-        order_context, interpreter_context = self._order_context(fulfillment_id)
+        order_context, interpreter_context = self._order_context(
+            fulfillment_id, actor if hands_free else None
+        )
         parsed = (
             parse_hands_free(transcript, order_context)
             if hands_free
@@ -202,11 +202,22 @@ class Voice:
 
     # Context for the parser.
 
-    def _order_context(self, fulfillment_id: int | None) -> tuple[OrderContext, InterpreterContext]:
+    def _order_context(
+        self, fulfillment_id: int | None, listener: Principal | None = None
+    ) -> tuple[OrderContext, InterpreterContext]:
+        """What the parser may match against. ``listener`` is given for what an open microphone
+        hears: it knows the products of an order only while that person is packing it, so on a
+        packed order, or with none open, the one thing left to hear is "the next order"."""
+        nothing = (OrderContext(lines=(), notes=()), InterpreterContext(products=(), notes=()))
         if fulfillment_id is None:
-            return OrderContext(lines=(), notes=()), InterpreterContext(products=(), notes=())
+            return nothing
         with self.context.db.session() as session:
             fulfillment = get_fulfillment(session, fulfillment_id)
+            if listener is not None and (
+                fulfillment.state != FulfillmentState.PACKING
+                or fulfillment.assigned_to != listener.id
+            ):
+                return nothing
             lines = active_lines(fulfillment)
             keys = {key for line in lines if (key := item_key(line))}
             aliases: dict[str, list[str]] = {}

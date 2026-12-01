@@ -1,29 +1,37 @@
 """Hands-free listening: what the screen may do with speech nobody addressed to it.
 
 With the microphone open all the time, every sentence in the room reaches the parser, so it
-may act on far less than a sentence somebody pressed the button for. Only three things are
+may act on far less than a sentence somebody pressed the button for. Only four things are
 done without being asked for explicitly:
 
 - a product the order still needs, named on its own or in passing ("סרום שפע", "הנה סרום שפע
   ועוד משהו"). Named without a verb it has to be named (nearly) in full: one word of a longer
   name is a word of the conversation. Named with a verb ("שמתי סרום") it is a plain request;
 - a packing note, only with a verb ("עטפתי באריזת מתנה");
-- taking a confirmation back, only with a clear word for it ("תבטל את הסבון").
+- taking a confirmation back, only with a clear word for it ("תבטל את הסבון");
+- moving on to the next order, only when it is asked for in full ("עבור להזמנה הבאה", "הזמנה
+  הבאה בבקשה"): a bare "הבאה" is a word of the conversation. The service still refuses it
+  while the order in hand is not completed, and says what is left.
 
-Everything else (completing, navigating, printing, reporting what is missing, questions about
-the order) waits for the button, the press-to-talk microphone or the keyboard. A sentence with
-a negation or a question in it is left alone, and so is a long one. A product that is already
-packed is not a candidate, so "סבון" never asks which of two soaps once one of them is done.
+Everything else (completing, going back, skipping, pausing, printing, reporting what is missing,
+questions about the order) waits for the button, the press-to-talk microphone or the keyboard.
+A sentence with a negation or a question in it is left alone, and so is a long one. A product
+that is already packed is not a candidate, so "סבון" never asks which of two soaps once one of
+them is done.
 """
 
 from dataclasses import replace
+from itertools import pairwise
 
 from ..enums import Action
 from .commands import (
     CONFIRM_VERBS,
     LAST_WORDS,
     MISSING_WORDS,
+    NAV_VERBS,
+    NEXT_WORDS,
     NOTES_WORDS,
+    ORDER_WORDS,
     QUESTION_WORDS,
     Command,
     OrderContext,
@@ -52,6 +60,11 @@ UNDO_VERBS = frozenset(
     for word in ("תבטל", "תבטלי", "בטל", "בטלי", "תמחק", "תמחקי", "מחק", "תוריד", "תורידי", "הורד")
 )
 UNDO_BARE_MAX_WORDS = 3
+# "ההזמנה הבאה של דנה מגיעה מחר" is talk about the next order; "הזמנה הבאה בבקשה" is a request.
+# Without a verb of moving it has to be short.
+NEXT_BARE_MAX_WORDS = 4
+# "אל תעבור" forbids, "עבור אל ההזמנה" asks: the word only denies in front of a verb of moving.
+DO_NOT = normalize("אל")
 
 
 def _score(mention: Mention) -> float:
@@ -60,6 +73,16 @@ def _score(mention: Mention) -> float:
 
 def _strong(mentions: list[Mention]) -> list[Mention]:
     return [mention for mention in mentions if _score(mention) >= MIN_SCORE]
+
+
+def _asks_for_next_order(words: list[str]) -> bool:
+    if not has_any(words, NEXT_WORDS):
+        return False
+    if any(first == DO_NOT and second in NAV_VERBS for first, second in pairwise(words)):
+        return False
+    return has_any(words, NAV_VERBS) or (
+        has_any(words, ORDER_WORDS) and len(words) <= NEXT_BARE_MAX_WORDS
+    )
 
 
 def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
@@ -78,6 +101,15 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
 
     question = has_any(words, QUESTION_WORDS) or transcript.strip().endswith("?")
     if question or has_any(words, NEGATIONS):
+        return ParseResult(ignored="unrelated")
+
+    # "הבאה" is said about anything; "go to the next order" is a request.
+    if _asks_for_next_order(words):
+        return ParseResult(commands=(Command(Action.NEXT_ORDER, words=transcript),))
+
+    if not context.lines and not context.notes:
+        # A packed order, or none open: there is nothing to pack, so no product, note or
+        # "cancel" is anybody's request, and the next order was the only thing to hear.
         return ParseResult(ignored="unrelated")
 
     content = content_words(words)
