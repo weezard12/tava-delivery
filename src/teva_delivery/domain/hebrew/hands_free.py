@@ -1,7 +1,7 @@
 """Hands-free listening: what the screen may do with speech nobody addressed to it.
 
 With the microphone open all the time, every sentence in the room reaches the parser, so it
-may act on far less than a sentence somebody pressed the button for. Only four things are
+may act on far less than a sentence somebody pressed the button for. Only five things are
 done without being asked for explicitly:
 
 - a product the order still needs, named on its own or in passing ("סרום שפע", "הנה סרום שפע
@@ -9,12 +9,15 @@ done without being asked for explicitly:
   name is a word of the conversation. Named with a verb ("שמתי סרום") it is a plain request;
 - a packing note, only with a verb ("עטפתי באריזת מתנה");
 - taking a confirmation back, only with a clear word for it ("תבטל את הסבון");
+- completing the order, only when it is asked for in full ("סיימתי את ההזמנה", "תסגור את
+  ההזמנה"): it starts the shipment, so a bare "סיימתי" is a word of the conversation. The
+  service still refuses it while something is not marked, and says what is left;
 - moving on to the next order, only when it is asked for in full ("עבור להזמנה הבאה", "הזמנה
   הבאה בבקשה"): a bare "הבאה" is a word of the conversation. The service still refuses it
   while the order in hand is not completed, and says what is left.
 
-Everything else (completing, going back, skipping, pausing, printing, reporting what is missing,
-questions about the order) waits for the button, the press-to-talk microphone or the keyboard.
+Everything else (going back, skipping, pausing, printing, reporting what is missing, questions
+about the order) waits for the button, the press-to-talk microphone or the keyboard.
 A sentence with a negation or a question in it is left alone, and so is a long one. A product
 that is already packed is not a candidate, so "סבון" never asks which of two soaps once one of
 them is done.
@@ -25,6 +28,7 @@ from itertools import pairwise
 
 from ..enums import Action
 from .commands import (
+    COMPLETE_WORDS,
     CONFIRM_VERBS,
     LAST_WORDS,
     MISSING_WORDS,
@@ -65,6 +69,11 @@ UNDO_BARE_MAX_WORDS = 3
 NEXT_BARE_MAX_WORDS = 4
 # "אל תעבור" forbids, "עבור אל ההזמנה" asks: the word only denies in front of a verb of moving.
 DO_NOT = normalize("אל")
+# "The order is ready" is said about an order by anybody; "I finished the order" is the packer's.
+# Completing starts the shipment and the label, so only the words of the packer count, and only in a
+# short sentence about the order.
+COMPLETE_VERBS = COMPLETE_WORDS - frozenset(normalize(word) for word in ("מוכן", "מוכנה"))
+COMPLETE_MAX_WORDS = 6
 
 
 def _score(mention: Mention) -> float:
@@ -75,13 +84,26 @@ def _strong(mentions: list[Mention]) -> list[Mention]:
     return [mention for mention in mentions if _score(mention) >= MIN_SCORE]
 
 
+def _forbids(words: list[str], verbs: frozenset[str]) -> bool:
+    return any(first == DO_NOT and second in verbs for first, second in pairwise(words))
+
+
 def _asks_for_next_order(words: list[str]) -> bool:
     if not has_any(words, NEXT_WORDS):
         return False
-    if any(first == DO_NOT and second in NAV_VERBS for first, second in pairwise(words)):
+    if _forbids(words, NAV_VERBS):
         return False
     return has_any(words, NAV_VERBS) or (
         has_any(words, ORDER_WORDS) and len(words) <= NEXT_BARE_MAX_WORDS
+    )
+
+
+def _asks_to_complete(words: list[str]) -> bool:
+    return (
+        has_any(words, COMPLETE_VERBS)
+        and has_any(words, ORDER_WORDS)
+        and len(words) <= COMPLETE_MAX_WORDS
+        and not _forbids(words, COMPLETE_VERBS)
     )
 
 
@@ -111,6 +133,9 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
         # A packed order, or none open: there is nothing to pack, so no product, note or
         # "cancel" is anybody's request, and the next order was the only thing to hear.
         return ParseResult(ignored="unrelated")
+
+    if _asks_to_complete(words):
+        return ParseResult(commands=(Command(Action.COMPLETE_ORDER, words=transcript),))
 
     content = content_words(words)
     if has_any(words, UNDO_VERBS):

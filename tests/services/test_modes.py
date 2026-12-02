@@ -329,3 +329,29 @@ def test_a_voice_command_that_writes_asks_on_the_screen(build_live: Build) -> No
     assert result.data["fulfillment_id"] is None
     assert [effect["target"] for effect in result.data["effects"]] == ["konimbo"]
     assert jobs(normal) == []
+
+
+def test_a_completion_heard_by_the_open_microphone_is_confirmed_on_the_screen(
+    build_live: Build,
+) -> None:
+    normal = build_live()
+    with request_scope(confirmed=True):
+        view = opened(normal)
+        pack_everything(normal, DANA, view)
+    with request_scope(confirmed=False):
+        answer = normal.voice.text(
+            DANA,
+            view.id,
+            "סיימתי את ההזמנה",
+            utterance_id="utterance-0002",
+            confidence=0.9,
+            credentials=NO_CREDENTIALS,
+            hands_free=True,
+        )
+    # Overheard or not, a write to the real store is a person's tap: nothing was done.
+    assert answer.outcome == "confirm"
+    [result] = answer.results
+    assert (result.ok, result.code) == (False, "store_write_unconfirmed")
+    assert result.data["request"]["action"] == "complete_order"
+    assert normal.work.show(DANA, view.id).state is FulfillmentState.PACKING
+    assert [job.payload["purpose"] for job in jobs(normal)] == ["preparing"]
