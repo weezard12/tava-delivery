@@ -100,6 +100,7 @@ def statuses_of(services: Services) -> MockStatuses:
     config = services.context.config()
     return MockStatuses(
         regular=config.status_regular[0],
+        self_pickup=config.status_self_pickup,
         urgent=config.status_urgent,
         pickup_points=config.status_pickup_points,
         consolidation=config.status_consolidation,

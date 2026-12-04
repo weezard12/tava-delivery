@@ -9,7 +9,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 
 | Call | Used for |
 | --- | --- |
-| `GET /orders?status_option_title=…&created_at_min=…&attributes=…&page=…` | The import: one listing per warehouse status, newest first, paged by the `X-Pagination-Links` header. |
+| `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page by the `X-Pagination-Links` header, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
 | `GET /items/{id}?attributes=id,title,images` | A product picture, a few per sync, cached. |
@@ -26,11 +26,34 @@ never requested.
 Konimbo has no endpoint that lists a store's status options. A status `PUT` with a title the
 store knows changes the order's state; any other title only adds a line to its history.
 
-- **Categories are statuses.** The warehouse reads orders in five statuses: awaiting inventory,
-  consolidation, urgent, pickup points and the regular "new order" statuses. Their exact names
-  are settings, changed at runtime on the settings screen (admin). The screen offers the names
-  the service has seen on imported orders, and *Learn the store's statuses* reads recent orders
-  to find more (one or a few requests).
+- **The stages are the office's lists.** The office packs by going through six lists in
+  Konimbo's admin, in this order, and the warehouse reads the same ones (the store owner's
+  filters, 2026-12-04):
+
+  | Stage | Status | Shipping method holds | Paid only |
+  | --- | --- | --- | --- |
+  | Awaiting inventory (ממתין למלאי) | `ממתין למלאי` | | no |
+  | Consolidation (איחוד הזמנות) | `איחוד הזמנות` | | yes |
+  | Urgent and special (מיוחדים דחופים) | `משלוחים דחופים/מיוחדים` | | no |
+  | Pickup points (נקודות איסוף) | `הזמנה חדשה` | `נקודות` | yes |
+  | Home courier (שליח עד הבית) | `הזמנה חדשה` | `שליח` | yes |
+  | Self pickup (איסוף עצמי) | `הזמנה חדשה` | `איסוף עצמי בתיאום מראש בלבד` | no |
+
+  None of the lists has a date limit. The last three share a status and are told apart by the
+  text the office types in the admin's search box; Konimbo's API has no search, so the service
+  matches that text in the order's shipping method title (case, spacing and final letters
+  ignored), and an order goes to the first stage that takes it. Paid means a payment status
+  in `paid_statuses` (default `שולם`); an unpaid order of a paid stage is not imported, as the
+  office's filter hides it, and `paid_categories` names those stages. A new order whose
+  shipping method no stage names is left out and counted (`unmatched` on the import's card).
+  The names, texts and paid stages are settings, changed at runtime on the settings screen
+  (admin): stages may share a status only with different texts, and only the last of them may
+  have none (it then takes whatever the others leave). The screen offers the status names the
+  service has seen on imported orders, and *Learn the store's statuses* reads recent orders to
+  find more (one or a few requests). Settings saved before the stages existed are read with
+  their old defaults (`מיוחדים דחופים`, a `נקודות איסוף` status, no paid statuses) replaced
+  by these; a name an admin chose stays, and a stage with a status of its own keeps taking all
+  of it.
 - **What the warehouse writes.**
   - *Preparing* (optional): when packing starts, so the office sees the warehouse has it.
   - *Transmit*: the status whose change makes Konimbo's Cargo integration send the order to
@@ -48,20 +71,28 @@ store knows changes the order's state; any other title only adds a line to its h
 
 ## The import
 
-Every `sync_interval_seconds` (default 120) the worker reads each warehouse status, for orders
-created in the last `import_days` (default 21):
+Every `sync_interval_seconds` (default 120), when the request budget has room for it, the
+worker reads each stage status once, every page and however old the orders (`import_days`, 0
+by default, limits it to the orders created in the last days):
 
-- A new order becomes a fulfillment in its category, with its lines and its notes: the
+- A status with no orders is an empty listing (Konimbo answers it with `404`), never a reason to
+  stop: the stages after it are still read.
+- A new order becomes a fulfillment in its stage, with its lines and its notes: the
   customer's order note and the comments the office wrote in the order history, each split
   into packing notes (to confirm) and delivery notes (for the courier).
 - A known order is updated from Konimbo. Packing progress and confirmations stay here. A line
   that changed while being packed is flagged for the employee.
 - If the office moves an order between categories, the queue follows. If it moves it to
   awaiting inventory, the order leaves the queue; moving it back means the stock arrived.
-- An order that left every warehouse status before packing started leaves the queue; one that
-  is being packed is flagged for the employee instead.
-- A failed payment keeps an order out of the queue. With `konimbo_paid_statuses` set, an order
-  whose payment status is not in the list goes to review.
+- An order that left every stage before packing started leaves the queue; one that is being
+  packed is flagged for the employee instead. A listing can shift while it is paged (an order
+  that leaves moves the later ones up a page), so an open order no listing showed is read on its
+  own (`GET /orders/{id}`, at most 10 an import) and leaves only if it is in no stage; one not
+  read yet waits for the next import.
+- The service's own statuses (packing started, sent to Cargo) hold every order the office ever
+  moved there, so they are read only as far back as the oldest order the warehouse is working
+  on, and not at all when it works on none.
+- A failed payment keeps an order out of the queue.
 - Duplicate orders (same customer, same items, close in time) are grouped and wait for a
   person to decide; nothing is merged automatically, and a matching phone alone is never
   enough.
@@ -111,7 +142,13 @@ store, in any mode, and packing never changes the stock.
 
 Konimbo allows 100 requests per 10 minutes per token. The client keeps its own sliding window
 (`konimbo_request_budget`, default 70), reads Konimbo's rate headers when present, and stops
-for the rest of the window on a 429. Product pictures are fetched only while at least 10
+for the rest of the window on a 429. Konimbo pages by 20, so a few hundred open orders take a
+dozen or more requests an import. The import reads a page only while more than 15 requests
+are left, so the writes keep their room, and the worker starts an import only when the budget
+has room for as many requests as the last one took (the import's card shows them,
+`requests`); a listing longer than 50 pages is cut short and the import is `partial`
+(`konimbo_listing_too_long`). Konimbo's support can raise the page size for a token, which
+divides these requests. Product pictures are fetched only while at least 10
 requests are left, and the catalog for the stock screen only while more than 20 are. The
 import status on the screen shows the requests left.
 
@@ -186,7 +223,7 @@ customer's.
 
 - **Orders.** It starts with the demo orders (20001 and up) and adds invented ones from 30001
   (`add`): customers with `example.com` addresses and `05x-00001xx` phones, the demo products,
-  packing and delivery notes, and a mix of the categories.
+  packing and delivery notes, and a mix of the stages.
 - **Statuses.** A status whose title is one of the store's options (`KONIMBO_MOCK_STATUSES`,
   by default the names the service starts with) changes the order's status; any other title,
   such as the warehouse note, only adds a history line, as in Konimbo.
@@ -215,8 +252,9 @@ orders away and have new ones made as they ask (`POST /api/v1/store/mock/reset`,
 | `seed` | the same number makes the same orders again; empty makes new ones each time | empty |
 
 The new orders are numbered from 30001 again. Each kind is placed in the status the mock mode's
-settings give its category, so renamed statuses still land in the right queue; self pickup is a
-regular order shipped by self pickup. Every customer has a phone and an e-mail of their own, so
+settings give its stage, so renamed statuses still land in the right queue; pickup points, home
+courier and self pickup are new orders shipped to a `נקודות איסוף BOX`, by `שליח עד הבית` and by
+`איסוף עצמי בתיאום מראש בלבד`. Every customer has a phone and an e-mail of their own, so
 only the duplicates asked for look like duplicates.
 
 Because the numbers start again, the mock mode's database forgets the old orders with them: their
@@ -230,7 +268,7 @@ nothing like it, and neither Konimbo mode can be reset.
 ```bash
 KONIMBO_MOCK_TOKEN=any-value python -m teva_delivery.mock_konimbo serve --port 8100
 python -m teva_delivery.mock_konimbo add 3                 # three new orders, as from the site
-python -m teva_delivery.mock_konimbo add --status "מיוחדים דחופים"
+python -m teva_delivery.mock_konimbo add --status "משלוחים דחופים/מיוחדים"
 python -m teva_delivery.mock_konimbo list                  # every order and its status
 python -m teva_delivery.mock_konimbo show 20001            # what the warehouse wrote on it
 python -m teva_delivery.mock_konimbo reset --extra 10      # start over (the store only)

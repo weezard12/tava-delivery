@@ -19,6 +19,8 @@ from typing import Any
 from ..core.clock import Clock, utc_now
 from ..domain.mock_orders import MockOrderOptions
 from ..providers.demo import (
+    BOX,
+    HOME,
     PRODUCTS,
     SELF_PICKUP,
     cargo_comment,
@@ -31,8 +33,7 @@ from ..providers.demo import (
 # state; any other title (the warehouse note title) only adds a line to its history.
 DEFAULT_STATUSES = (
     "הזמנה חדשה",
-    "מיוחדים דחופים",
-    "נקודות איסוף",
+    "משלוחים דחופים/מיוחדים",
     "איחוד הזמנות",
     "ממתין למלאי",
     "בהכנה במחסן",
@@ -74,14 +75,13 @@ FIRST_NAMES = ("אורי", "בתיה", "גיל", "דנה", "הילה", "ורד",
 LAST_NAMES = ("אברהם", "ברק", "גולן", "דהן", "הררי", "וייס", "זילבר", "חזן", "טל", "ירון")
 STREETS = ("הרצל", "ויצמן", "הגפן", "הנרקיס", "ז'בוטינסקי", "הדקל", "השלום", "רוטשילד")
 CITIES = ("פתח תקווה", "ראשון לציון", "חולון", "רעננה", "מודיעין", "באר שבע", "טבריה")
-HOME = "שליח עד הבית"
-BOX = "נקודת איסוף BOX"
-# (status, shipping, weight): what a new order looks like, by category.
+# (status, shipping, weight): what a new order looks like, by stage. Pickup points, home
+# courier and self pickup share the new order status, told apart by the shipping method.
 KINDS: tuple[tuple[str, str, int], ...] = (
     ("הזמנה חדשה", HOME, 6),
     ("הזמנה חדשה", SELF_PICKUP, 1),
-    ("מיוחדים דחופים", HOME, 2),
-    ("נקודות איסוף", BOX, 2),
+    ("משלוחים דחופים/מיוחדים", HOME, 2),
+    ("הזמנה חדשה", BOX, 2),
     ("איחוד הזמנות", HOME, 1),
 )
 
@@ -185,7 +185,7 @@ class MockStore:
         statuses = options.statuses
         plan = (
             [(statuses.regular, HOME)] * options.regular
-            + [(statuses.regular, SELF_PICKUP)] * options.self_pickup
+            + [(statuses.self_pickup, SELF_PICKUP)] * options.self_pickup
             + [(statuses.urgent, HOME)] * options.urgent
             + [(statuses.pickup_points, BOX)] * options.pickup_points
             + [(statuses.consolidation, HOME)] * options.consolidation
@@ -256,19 +256,46 @@ class MockStore:
         return order
 
     def add(
-        self, count: int = 1, *, status: str | None = None, seed: int | None = None
+        self,
+        count: int = 1,
+        *,
+        status: str | None = None,
+        seed: int | None = None,
+        shipping: str | None = None,
+        payment: str = "שולם",
+        age: timedelta | None = None,
+        customer: tuple[str, str, str, str] | None = None,
     ) -> list[str]:
-        """New orders from invented customers, as if they were just placed on the site."""
+        """New orders from invented customers, as if they were just placed on the site (or
+        ``age`` ago), with the status, shipping method, payment status and customer given."""
         with self._state(write=True) as state:
-            return self._generate(state, count, status, random.Random(seed))  # noqa: S311
+            return self._generate(
+                state,
+                count,
+                status,
+                random.Random(seed),  # noqa: S311
+                shipping=shipping,
+                payment=payment,
+                age=age,
+                customer=customer,
+            )
 
     def _generate(
-        self, state: dict[str, Any], count: int, status: str | None, rng: random.Random
+        self,
+        state: dict[str, Any],
+        count: int,
+        status: str | None,
+        rng: random.Random,
+        *,
+        shipping: str | None = None,
+        payment: str = "שולם",
+        age: timedelta | None = None,
+        customer: tuple[str, str, str, str] | None = None,
     ) -> list[str]:
         now = self.clock()
         added: list[str] = []
         for _ in range(count):
-            kind_status, shipping, _weight = rng.choices(
+            kind_status, kind_shipping, _weight = rng.choices(
                 KINDS, weights=[kind[2] for kind in KINDS]
             )[0]
             items = tuple(
@@ -286,12 +313,12 @@ class MockStore:
             state["next_order"] = number + 1
             order = store_order(
                 number,
-                now - timedelta(minutes=rng.randint(1, 90)),
+                now - (age if age is not None else timedelta(minutes=rng.randint(1, 90))),
                 status or kind_status,
-                "שולם",
-                rng.choice(CUSTOMERS),
+                payment,
+                customer or rng.choice(CUSTOMERS),
                 ". ".join(notes),
-                shipping,
+                shipping or kind_shipping,
                 items,
             )
             state["orders"][str(number)] = order
@@ -300,13 +327,20 @@ class MockStore:
 
     # What the API reads and writes.
 
-    def orders(self, status: str | None, created_min: datetime | None, page: int) -> Page:
+    def orders(
+        self,
+        status: str | None,
+        created_min: datetime | None,
+        page: int,
+        payment_status: str | None = None,
+    ) -> Page:
         with self._state(write=False) as state:
             found = [
                 order
                 for order in state["orders"].values()
                 if (status is None or order["status_option_title"] == status)
                 and (created_min is None or _created(order) >= created_min)
+                and (payment_status is None or order["payment_status"] == payment_status)
             ]
         found.sort(key=lambda order: int(order["id"]))
         size = self.options.per_page

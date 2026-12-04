@@ -16,8 +16,9 @@ class MockStatuses(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     regular: str = Field(default="הזמנה חדשה", min_length=1, max_length=200)
-    urgent: str = Field(default="מיוחדים דחופים", min_length=1, max_length=200)
-    pickup_points: str = Field(default="נקודות איסוף", min_length=1, max_length=200)
+    self_pickup: str = Field(default="הזמנה חדשה", min_length=1, max_length=200)
+    urgent: str = Field(default="משלוחים דחופים/מיוחדים", min_length=1, max_length=200)
+    pickup_points: str = Field(default="הזמנה חדשה", min_length=1, max_length=200)
     consolidation: str = Field(default="איחוד הזמנות", min_length=1, max_length=200)
     awaiting_inventory: str = Field(default="ממתין למלאי", min_length=1, max_length=200)
 

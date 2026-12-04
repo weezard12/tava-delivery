@@ -104,9 +104,17 @@ class OrderStore(Protocol):
     def requests_left(self) -> int: ...
 
     def list_orders(
-        self, status: str | None, created_after: datetime, *, limit: int | None = None
+        self,
+        status: str | None,
+        created_after: datetime | None,
+        *,
+        payment_status: str | None = None,
+        limit: int | None = None,
+        reserve: int = 0,
     ) -> Iterator[StoreOrder]:
-        """Orders created after a time, in one status (or any status when ``None``)."""
+        """Orders in one status (any status when ``None``), created after a time (any time when
+        ``None``), with one payment status when given. Pages are read only while more than
+        ``reserve`` requests are left; a listing cut short raises after the orders read."""
         ...
 
     def get_order(self, order_id: str) -> StoreOrder: ...

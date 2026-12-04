@@ -222,12 +222,17 @@ def test_settings_change_at_runtime(services: Services) -> None:
     with pytest.raises(ServiceError) as invalid:
         services.overview.update_settings(ADMIN, {"status_urgent": "ממתין למלאי"})
     assert invalid.value.code == "settings_invalid"
+    assert invalid.value.message == "ההגדרות לא נשמרו: כל סטטוס בקונימבו משמש למטרה אחת בלבד."
+    # Stages that share a status are told apart by their shipping texts, the admin is told so.
+    with pytest.raises(ServiceError) as alike:
+        services.overview.update_settings(ADMIN, {"match_regular": "נקודות"})
+    assert alike.value.message.startswith("ההגדרות לא נשמרו: שלבים עם אותו סטטוס")
 
 
 def test_status_names_are_learned_from_konimbo(services: Services, clock: ManualClock) -> None:
     services.sync.run()
     titles = {option.title for option in services.overview.settings().status_options}
-    assert {"הזמנה חדשה", "מיוחדים דחופים", "נקודות איסוף"} <= titles
+    assert {"הזמנה חדשה", "משלוחים דחופים/מיוחדים", "איחוד הזמנות"} <= titles
     settle(services, clock, rounds=1)
     assert services.overview.discover_statuses(ADMIN).status_options
     assert services.overview.info().konimbo.ready

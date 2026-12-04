@@ -10,23 +10,29 @@ class Category(StrEnum):
     CONSOLIDATION = "consolidation"  # איחוד הזמנות
     URGENT = "urgent"  # מיוחדים דחופים
     PICKUP_POINTS = "pickup_points"  # נקודות איסוף
-    REGULAR = "regular"
+    REGULAR = "regular"  # שליח עד הבית
+    SELF_PICKUP = "self_pickup"  # איסוף עצמי
 
 
-# The default queue order. Orders awaiting inventory never enter the queue.
-QUEUE_CATEGORIES = (
+# The office's order of the stages, and the default queue order. Orders awaiting inventory
+# never enter the queue.
+STAGE_ORDER = (
+    Category.AWAITING_INVENTORY,
     Category.CONSOLIDATION,
     Category.URGENT,
     Category.PICKUP_POINTS,
     Category.REGULAR,
+    Category.SELF_PICKUP,
 )
+QUEUE_CATEGORIES = STAGE_ORDER[1:]
 
 CATEGORY_LABELS = {
     Category.AWAITING_INVENTORY: "ממתין למלאי",
     Category.CONSOLIDATION: "איחוד הזמנות",
     Category.URGENT: "מיוחדים דחופים",
     Category.PICKUP_POINTS: "נקודות איסוף",
-    Category.REGULAR: "משלוחים רגילים",
+    Category.REGULAR: "שליח עד הבית",
+    Category.SELF_PICKUP: "איסוף עצמי",
 }
 
 

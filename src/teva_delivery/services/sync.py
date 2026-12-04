@@ -1,19 +1,24 @@
-"""The Konimbo import: the orders in the warehouse's statuses, kept up to date.
+"""The Konimbo import: the orders of the warehouse's stages, kept up to date.
 
-Only orders created in the last ``import_days`` and in one of the configured statuses are
-read, with only the fields the warehouse needs (never payment card data). Konimbo stays the
-source of every commercial fact; packing progress, confirmations and the event log stay here
-and survive every re-import. An order that leaves the warehouse's statuses before packing
-starts leaves the queue; one already in progress is flagged for a person instead.
+The stages are the office's lists in Konimbo's admin (``WarehouseConfig.stages``): each status
+is read once, every page of it and however old its orders (unless ``import_days`` limits it),
+with only the fields the warehouse needs (never payment card data), and each order goes to the
+first stage that takes it. Konimbo stays the source of every commercial fact; packing progress,
+confirmations and the event log stay here and survive every re-import.
+
+An order that leaves the stages before packing starts leaves the queue; one already in progress
+is flagged for a person instead. Because a listing can shift under the import while it pages
+(an order that leaves moves the later ones up a page), an open order the listings did not show
+is read on its own before it is let go.
 """
 
 import hashlib
 import logging
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..domain.duplicates import OrderFacts, address_key, email_key, find_groups, phone_key
@@ -34,7 +39,7 @@ from ..domain.enums import (
 from ..domain.errors import ProviderError
 from ..domain.identity import SYSTEM_ACTOR
 from ..domain.notes import split_instructions
-from ..domain.ports import StoreOrder
+from ..domain.ports import OrderStore, StoreOrder
 from ..persistence.models import (
     DuplicateReview,
     Fulfillment,
@@ -67,9 +72,26 @@ OPEN = (
     FulfillmentState.PACKING,
 )
 UNTOUCHED = (FulfillmentState.READY, FulfillmentState.REVIEW)
+# States in which the service may have given the order one of its own statuses.
+WORKED_ON = (FulfillmentState.PACKING, FulfillmentState.PAUSED, FulfillmentState.SKIPPED)
 DUPLICATE_LOOKBACK = timedelta(days=14)
 STATUS_DISCOVERY_ORDERS = 100
-COUNTS = ("seen", "created", "updated", "left", "skipped", "failed", "reviews")
+# Requests the import leaves to the writes and their read-backs: it reads a page only while
+# more are left, and the worker starts it only when its last run would still leave them.
+IMPORT_RESERVE = 15
+# Open orders the listings did not show, read one by one before they leave, per import.
+VERIFY_LIMIT = 10
+COUNTS = (
+    "seen",
+    "created",
+    "updated",
+    "left",
+    "skipped",
+    "unmatched",
+    "failed",
+    "reviews",
+    "requests",
+)
 
 
 def note_key(source: NoteSource, text: str, index: int) -> str:
@@ -91,6 +113,8 @@ class Sync:
         self.context = context
         # Safe mode: the status each order has after the writes kept instead of sent.
         self._simulated: dict[str, tuple[str, datetime]] = {}
+        # Requests the last import spent, so the worker starts one only when it fits.
+        self.last_requests = 0
 
     # The import.
 
@@ -108,6 +132,19 @@ class Sync:
             )
             return self._record(started, "failed", "sync_failed", dict.fromkeys(COUNTS, 0))
 
+    def scheduled(self) -> SyncRun | None:
+        """The worker's import: only when the request budget has room for a whole one (as much
+        as the last took) and the writes after it; otherwise it waits for the next round."""
+        store = self.context.providers.store
+        needed = self.last_requests + IMPORT_RESERVE
+        if store is not None and self.last_requests and store.requests_left < needed:
+            logger.info(
+                "The Konimbo import waits for the request budget",
+                extra={"event": {"left": store.requests_left, "needed": self.last_requests}},
+            )
+            return None
+        return self.run()
+
     def _run(self, started: datetime) -> SyncRun:
         context = self.context
         store = context.providers.store
@@ -118,29 +155,54 @@ class Sync:
         if self.store_conflict() is not None:
             return self._record(started, "failed", "store_changed", counts)
         config = context.config()
-        created_after = started - timedelta(days=context.settings.import_days)
+        days = context.settings.import_days
+        created_after = started - timedelta(days=days) if days else None
+        before = store.requests_left
+        with context.db.session() as session:
+            self._simulated = self._simulated_statuses(session)
+            worked_since = self._worked_on_since(session, config)
         seen: dict[str, StoreOrder] = {}
         complete = True
-        for status in config.tracked_statuses:
+        for listing in config.listings:
+            since = created_after
+            if listing.own:
+                # The service's own statuses hold every order the office ever moved there:
+                # read only as far back as the orders the warehouse is working on.
+                if worked_since is None:
+                    continue
+                since = max(worked_since, created_after) if created_after else worked_since
             try:
-                for order in store.list_orders(status, created_after):
+                for order in store.list_orders(
+                    listing.status,
+                    since,
+                    payment_status=listing.payment_status,
+                    reserve=IMPORT_RESERVE,
+                ):
                     seen[order.id] = order
             except ProviderError as failure:
                 complete = False
                 error = failure.code
                 logger.warning("Konimbo import stopped", extra={"event": {"code": failure.code}})
                 break
+        gone: set[str] = set()
+        if complete:
+            with context.db.session() as session:
+                missing, gone = self._missing(session, set(seen), created_after)
+            found, left = self._verify(store, missing, config)
+            seen.update(found)
+            gone |= left
         counts["seen"] = len(seen)
+        counts["requests"] = max(before - store.requests_left, 0)
+        self.last_requests = counts["requests"]
         with context.db.session(write=True) as session:
             if seen:
                 self._claim_store(session)
-            self._simulated = self._simulated_statuses(session)
             for order in seen.values():
                 outcome = self._upsert_alone(session, order, config)
                 counts[outcome] += 1
             self._remember_statuses(session, seen.values())
             if complete:
-                counts["left"] = self._scope_out(session, set(seen), created_after)
+                counts["left"] = self._scope_out(session, gone)
             counts["reviews"] = self._duplicates(session, config)
         try:
             self._fetch_images()
@@ -224,13 +286,17 @@ class Sync:
     def _upsert(self, session: Session, store_order: StoreOrder, config: WarehouseConfig) -> str:
         now = self.context.now()
         status = store_order.status_title or ""
-        category = config.category_by_status.get(status)
+        category = config.stage_of(status, store_order.shipping_title, store_order.payment_status)
         row = session.get(Order, store_order.id)
         failed_payment = (store_order.payment_status or "") in config.failed_payment_statuses
         if row is None:
+            if category is None and config.unmatched_shipping(status, store_order.shipping_title):
+                # In a stage's status, but none of the stages names its shipping method.
+                return "unmatched"
             if category is None or failed_payment:
-                # Not one of the warehouse's categories (one of its own statuses set by
-                # someone else), or a failed payment: never enters the queue.
+                # In none of the stages (one of the service's own statuses set by someone else,
+                # or unpaid where a stage takes paid orders only), or a failed payment: never
+                # enters the queue.
                 return "skipped"
             row = Order(id=store_order.id, imported_at=now, origin_status=status)
             self._copy(row, store_order, now)
@@ -322,15 +388,11 @@ class Sync:
         config: WarehouseConfig,
     ) -> Fulfillment:
         now = self.context.now()
+        # Payment is part of the stage: a stage of paid orders only never takes an unpaid one.
         state = FulfillmentState.READY
         reason = None
         if category is Category.AWAITING_INVENTORY:
             state = FulfillmentState.AWAITING_INVENTORY
-        elif config.paid_statuses and (store_order.payment_status or "") not in (
-            config.paid_statuses
-        ):
-            state = FulfillmentState.REVIEW
-            reason = ReviewReason.PAYMENT_UNVERIFIED
         fulfillment = Fulfillment(
             state=state,
             category=category,
@@ -380,11 +442,9 @@ class Sync:
         if (
             state is FulfillmentState.REVIEW
             and fulfillment.review_reason == ReviewReason.PAYMENT_UNVERIFIED
-            and config.paid_statuses
-            and all(
-                (order.payment_status or "") in config.paid_statuses for order in fulfillment.orders
-            )
+            and category is not None
         ):
+            # Held before payment was part of the stages; its stage takes it now.
             move(
                 session,
                 fulfillment,
@@ -538,9 +598,80 @@ class Sync:
             ):
                 fulfillment.notes.remove(note)
 
-    # Leaving the warehouse's statuses.
+    # Leaving the warehouse's stages.
 
-    def _scope_out(self, session: Session, seen: set[str], created_after: datetime) -> int:
+    def _worked_on_since(self, session: Session, config: WarehouseConfig) -> datetime | None:
+        """When the oldest order the warehouse is working on was placed: how far back the
+        service's own statuses are read. ``None``: no such order, nothing to read there."""
+        own = config.own_statuses
+        if not own:
+            return None
+        oldest = session.scalar(
+            select(func.min(Order.store_created_at))
+            .join(Fulfillment, Fulfillment.id == Order.fulfillment_id)
+            .where(
+                Fulfillment.state.in_(list(OPEN)),
+                or_(Fulfillment.state.in_(list(WORKED_ON)), Order.status_title.in_(list(own))),
+            )
+        )
+        if oldest is None:
+            return None
+        return _aware(oldest) - timedelta(minutes=1)
+
+    def _missing(
+        self, session: Session, seen: set[str], created_after: datetime | None
+    ) -> tuple[list[str], set[str]]:
+        """The orders of open packing units that no listing showed, the oldest first, and those
+        of them already known to have left (flagged before, they are not read again). One older
+        than the import window was not asked for, so it is not missing."""
+        rows = session.scalars(
+            select(Order)
+            .join(Fulfillment, Fulfillment.id == Order.fulfillment_id)
+            .where(Fulfillment.state.in_(list(OPEN)))
+            .order_by(Order.store_created_at, Order.id)
+        ).all()
+        missing = [
+            row
+            for row in rows
+            if row.id not in seen
+            and (created_after is None or _aware(row.store_created_at) >= created_after)
+        ]
+        return [row.id for row in missing if row.in_scope], {
+            row.id for row in missing if not row.in_scope
+        }
+
+    def _verify(
+        self, store: OrderStore, missing: list[str], config: WarehouseConfig
+    ) -> tuple[dict[str, StoreOrder], set[str]]:
+        """Read the missing orders one by one (a few per import, while the budget has room):
+        those still in a stage or one of the service's own statuses are kept and updated, the
+        others are gone. One not read this time is neither: it waits for the next import."""
+        found: dict[str, StoreOrder] = {}
+        gone: set[str] = set()
+        for order_id in missing[:VERIFY_LIMIT]:
+            if store.requests_left <= IMPORT_RESERVE:
+                break
+            try:
+                order = store.get_order(order_id)
+            except ProviderError as failure:
+                if failure.code == "konimbo_order_not_found":
+                    gone.add(order_id)
+                    continue
+                break
+            shown = self._status_shown(order)
+            if (
+                config.stage_of(order.status_title, order.shipping_title, order.payment_status)
+                is not None
+                or shown in config.own_statuses
+            ):
+                found[order.id] = order
+            else:
+                gone.add(order_id)
+        return found, gone
+
+    def _scope_out(self, session: Session, gone: set[str]) -> int:
+        """Packing units all of whose orders are gone from the stages leave the queue; one
+        being worked on is flagged for the employee instead."""
         now = self.context.now()
         rows = session.scalars(
             select(Fulfillment).where(Fulfillment.state.in_(list(OPEN))).with_for_update()
@@ -548,10 +679,7 @@ class Sync:
         left = 0
         for fulfillment in rows:
             orders = fulfillment.orders
-            if not orders or any(order.id in seen for order in orders):
-                continue
-            if any(order.store_created_at < created_after for order in orders):
-                # Older than the import window: not seen because it was not asked for.
+            if not orders or any(order.id not in gone for order in orders):
                 continue
             for order in orders:
                 order.in_scope = False
@@ -711,3 +839,8 @@ class Sync:
                 row.image_url = product.image_url if product else None
                 row.fetched_at = context.now()
                 row.found = product is not None
+
+
+def _aware(moment: datetime) -> datetime:
+    """SQLite gives times back without their zone; they are stored in UTC."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)

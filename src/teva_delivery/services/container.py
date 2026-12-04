@@ -64,7 +64,7 @@ def build_services(context: Context) -> Services:
             Task(
                 "konimbo.import",
                 settings.sync_interval_seconds,
-                sync.run,
+                sync.scheduled,
                 when=lambda: context.serving(),
             ),
             Task(

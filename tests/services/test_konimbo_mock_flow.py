@@ -160,7 +160,7 @@ def test_new_mock_orders_arrive_with_the_next_import(live: Services, mock: MockS
     first = live.sync.run()
     assert first.outcome == "succeeded"
     assert first.counts["created"] == len(mock.summary())
-    mock.add(2, status="מיוחדים דחופים", seed=5)
+    mock.add(2, status="משלוחים דחופים/מיוחדים", seed=5)
     second = live.sync.run()
     assert second.outcome == "succeeded"
     assert (second.counts["created"], second.counts["left"]) == (2, 0)

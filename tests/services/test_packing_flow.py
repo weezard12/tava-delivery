@@ -37,7 +37,8 @@ def test_the_import_sorts_orders_into_categories(ready: Services) -> None:
         Category.CONSOLIDATION: 1,
         Category.URGENT: 1,
         Category.PICKUP_POINTS: 1,
-        Category.REGULAR: 3,
+        Category.REGULAR: 2,
+        Category.SELF_PICKUP: 1,
     }
     # The two identical orders placed half an hour apart wait for a person.
     assert queue.review == 2
