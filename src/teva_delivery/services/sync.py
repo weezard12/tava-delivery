@@ -26,6 +26,7 @@ from ..domain.duplicates import OrderFacts, address_key, email_key, find_groups,
 from ..domain.enums import (
     ACTIVE_JOB_STATES,
     BLOCKING_DUPLICATE_KINDS,
+    STAGE_ORDER,
     Category,
     EventKind,
     FulfillmentState,
@@ -52,6 +53,7 @@ from ..persistence.models import (
     RuntimeSetting,
     StatusOption,
     SyncRun,
+    Transition,
 )
 from ..providers.product_images import download
 from .completion import OWN_MARKER, PURPOSE_INVENTORY, jobs_with
@@ -85,6 +87,8 @@ IMAGE_RETRY = timedelta(days=1)
 IMAGE_CANDIDATES_PER_ITEM = 4
 # Open orders the listings did not show, read one by one before they leave, per import.
 VERIFY_LIMIT = 10
+KONIMBO_STAGE_COUNTS = {category: f"konimbo_{category.value}" for category in STAGE_ORDER}
+VERIFY_PENDING = "pending_verification"
 COUNTS = (
     "seen",
     "created",
@@ -195,6 +199,21 @@ class Sync:
             found, left = self._verify(store, missing, config)
             seen.update(found)
             gone |= left
+            counts[VERIFY_PENDING] = len(missing) - len(found) - len(left)
+            counts.update(dict.fromkeys(KONIMBO_STAGE_COUNTS.values(), 0))
+            for order in seen.values():
+                stage = config.stage_of(
+                    order.status_title, order.shipping_title, order.payment_status
+                )
+                if stage is not None:
+                    counts[KONIMBO_STAGE_COUNTS[stage]] += 1
+                elif (
+                    order.status_title not in config.own_statuses
+                    and (order.payment_status or "") not in config.failed_payment_statuses
+                ):
+                    # A shared status listing can include orders whose shipping or payment
+                    # no longer qualifies. The listing itself verified that they left.
+                    gone.add(order.id)
         counts["seen"] = len(seen)
         counts["requests"] = max(before - store.requests_left, 0)
         self.last_requests = counts["requests"]
@@ -205,7 +224,7 @@ class Sync:
                 outcome = self._upsert_alone(session, order, config)
                 counts[outcome] += 1
             self._remember_statuses(session, seen.values())
-            if complete:
+            if complete and not counts["failed"]:
                 counts["left"] = self._scope_out(session, gone)
             counts["reviews"] = self._duplicates(session, config)
         try:
@@ -220,7 +239,14 @@ class Sync:
         if counts["failed"]:
             complete = False
             error = error or "orders_not_imported"
-        outcome = "succeeded" if complete else ("partial" if seen else "failed")
+        if counts.get(VERIFY_PENDING):
+            complete = False
+            error = error or "orders_pending_verification"
+        outcome = (
+            "succeeded"
+            if complete
+            else ("partial" if seen or VERIFY_PENDING in counts else "failed")
+        )
         return self._record(started, outcome, error, counts)
 
     def _upsert_alone(self, session: Session, order: StoreOrder, config: WarehouseConfig) -> str:
@@ -312,17 +338,27 @@ class Sync:
             self._sync_notes(session, fulfillment, row, store_order)
             changed(session, self.context.events, fulfillment, now)
             return "created"
+        had_left = not row.in_scope
         self._copy(row, store_order, now)
+        if category is not None or status in config.own_statuses:
+            row.in_scope = True
         current = (
             session.get(Fulfillment, row.fulfillment_id, with_for_update=True)
             if row.fulfillment_id
             else None
         )
-        if current is None or current.state not in OPEN:
+        if current is None:
             return "updated"
         fulfillment = current
         if category is not None:
-            row.origin_status = status
+            if category is not Category.AWAITING_INVENTORY or row.origin_status is None:
+                row.origin_status = status
+            if had_left and fulfillment.upstream_warning == "order_left_scope":
+                fulfillment.upstream_warning = None
+            if had_left and not failed_payment and fulfillment.state == FulfillmentState.CANCELLED:
+                self._restore_to_scope(session, fulfillment, category)
+        if fulfillment.state not in OPEN:
+            return "updated"
         self._follow_status(session, fulfillment, row, category, failed_payment, config)
         lines_changed = self._sync_lines(session, fulfillment, row, store_order)
         self._sync_notes(session, fulfillment, row, store_order)
@@ -331,6 +367,34 @@ class Sync:
             log_event(session, fulfillment, EventKind.UPSTREAM_CHANGED, actor=SYSTEM_ACTOR, now=now)
         changed(session, self.context.events, fulfillment, now)
         return "updated"
+
+    def _restore_to_scope(
+        self, session: Session, fulfillment: Fulfillment, category: Category
+    ) -> None:
+        reason = session.scalar(
+            select(Transition.reason)
+            .where(Transition.fulfillment_id == fulfillment.id)
+            .order_by(Transition.id.desc())
+            .limit(1)
+        )
+        if reason != "left_scope":
+            return
+        state = (
+            FulfillmentState.AWAITING_INVENTORY
+            if category is Category.AWAITING_INVENTORY
+            else FulfillmentState.READY
+        )
+        if fulfillment.review_reason is not None:
+            state = FulfillmentState.REVIEW
+        move(
+            session,
+            fulfillment,
+            state,
+            actor=SYSTEM_ACTOR,
+            now=self.context.now(),
+            reason="returned_to_scope",
+        )
+        fulfillment.category = category
 
     def _simulated_statuses(self, session: Session) -> dict[str, tuple[str, datetime]]:
         if not self.context.read_only:
@@ -381,7 +445,6 @@ class Sync:
         row.shipping_id = store_order.shipping_id
         row.shipping_title = store_order.shipping_title
         row.items_signature = items_signature(store_order)
-        row.in_scope = True
 
     def _new_fulfillment(
         self,
@@ -477,7 +540,16 @@ class Sync:
         if state is FulfillmentState.AWAITING_INVENTORY:
             inventory = jobs_with(session, fulfillment.id, PURPOSE_INVENTORY)
             last = inventory[-1] if inventory else None
-            if last is not None and (last.state in ACTIVE_JOB_STATES or last.dry_run):
+            if last is not None and (
+                last.state in ACTIVE_JOB_STATES
+                or (
+                    last.dry_run
+                    and (
+                        not self.context.read_only
+                        or row.status_title == config.status_awaiting_inventory
+                    )
+                )
+            ):
                 # Our own update is on its way, or was only recorded (test mode).
                 return
             # The office moved it back to a packing category: the stock is here.
@@ -635,14 +707,16 @@ class Sync:
     def _missing(
         self, session: Session, seen: set[str], created_after: datetime | None
     ) -> tuple[list[str], set[str]]:
-        """The orders of open packing units that no listing showed, the oldest first, and those
-        of them already known to have left (flagged before, they are not read again). One older
-        than the import window was not asked for, so it is not missing."""
+        """Separate orders the listings missed from those already known to have left.
+
+        Check the least recently seen first. An order outside the import window was not
+        requested, so its absence tells us nothing.
+        """
         rows = session.scalars(
             select(Order)
             .join(Fulfillment, Fulfillment.id == Order.fulfillment_id)
             .where(Fulfillment.state.in_(list(OPEN)))
-            .order_by(Order.store_created_at, Order.id)
+            .order_by(Order.synced_at, Order.store_created_at, Order.id)
         ).all()
         missing = [
             row
@@ -672,11 +746,10 @@ class Sync:
                     gone.add(order_id)
                     continue
                 break
-            shown = self._status_shown(order)
             if (
                 config.stage_of(order.status_title, order.shipping_title, order.payment_status)
                 is not None
-                or shown in config.own_statuses
+                or order.status_title in config.own_statuses
             ):
                 found[order.id] = order
             else:
@@ -686,17 +759,22 @@ class Sync:
     def _scope_out(self, session: Session, gone: set[str]) -> int:
         """Packing units all of whose orders are gone from the stages leave the queue; one
         being worked on is flagged for the employee instead."""
+        if not gone:
+            return 0
         now = self.context.now()
         rows = session.scalars(
-            select(Fulfillment).where(Fulfillment.state.in_(list(OPEN))).with_for_update()
+            select(Fulfillment)
+            .where(Fulfillment.state.in_(list(OPEN)), Fulfillment.orders.any(Order.id.in_(gone)))
+            .with_for_update()
         ).all()
         left = 0
         for fulfillment in rows:
             orders = fulfillment.orders
-            if not orders or any(order.id not in gone for order in orders):
-                continue
             for order in orders:
-                order.in_scope = False
+                if order.id in gone:
+                    order.in_scope = False
+            if any(order.in_scope for order in orders):
+                continue
             if fulfillment.state in UNTOUCHED:
                 move(
                     session,
@@ -707,6 +785,8 @@ class Sync:
                     reason="left_scope",
                 )
             else:
+                if fulfillment.upstream_warning == "order_left_scope":
+                    continue
                 fulfillment.upstream_warning = "order_left_scope"
             changed(session, self.context.events, fulfillment, now)
             left += 1
@@ -721,7 +801,7 @@ class Sync:
         facts = []
         for order in orders:
             fulfillment = order.fulfillment
-            finished = fulfillment is None or fulfillment.state not in OPEN
+            finished = not order.in_scope or fulfillment is None or fulfillment.state not in OPEN
             facts.append(
                 OrderFacts(
                     order_id=order.id,

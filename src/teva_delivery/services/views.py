@@ -184,10 +184,24 @@ class QueueCount(BaseModel):
     in_progress: int
 
 
+class KonimboStageCount(BaseModel):
+    category: Category
+    label: str
+    orders: int
+
+
+class KonimboQueueCounts(BaseModel):
+    counted_at: datetime
+    total: int
+    stages: list[KonimboStageCount]
+
+
 class QueueView(BaseModel):
     counts: list[QueueCount]
     awaiting_inventory: int
     review: int
+    total: int
+    konimbo: KonimboQueueCounts | None = None
     items: list[QueueItem]
 
 
