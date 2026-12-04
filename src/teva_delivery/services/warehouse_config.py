@@ -45,11 +45,13 @@ OLD_DEFAULTS: dict[str, object] = {
     "status_pickup_points": "נקודות איסוף",
     "paid_statuses": [],
 }
+# Only these stages are told apart from others of their status by a shipping text.
 MATCH_FIELDS = {
     Category.PICKUP_POINTS: "match_pickup_points",
     Category.REGULAR: "match_regular",
     Category.SELF_PICKUP: "match_self_pickup",
 }
+ONE_PURPOSE = "כל סטטוס בקונימבו משמש למטרה אחת בלבד."
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,34 +155,33 @@ class WarehouseConfig(BaseModel):
         try:
             compiled = re.compile(value)
         except re.error:
-            raise ValueError("shipment_number_pattern is not a valid expression.") from None
+            raise ValueError("תבנית מספר המשלוח אינה ביטוי תקין.") from None
         if compiled.groups < 1:
-            raise ValueError("shipment_number_pattern needs one group around the number.")
+            raise ValueError("בתבנית מספר המשלוח צריך קבוצה אחת סביב המספר.")
         return value
 
     @model_validator(mode="after")
     def distinct(self) -> WarehouseConfig:
         categories = self.category_statuses
         if any(not name for name in categories):
-            raise ValueError("Each stage needs its Konimbo status.")
+            raise ValueError("לכל שלב צריך סטטוס בקונימבו.")
         self._stages_apart()
         names = [*categories, self.status_awaiting_pickup.strip()]
         if not names[-1] or names[-1] in categories:
-            raise ValueError("Each Konimbo status may be used for one purpose only.")
+            raise ValueError(ONE_PURPOSE)
         if self.note_title.strip() in {*names, self.status_preparing, self.status_transmit}:
             raise ValueError(
-                "The warehouse note title must not be an order status, or every note would "
-                "move the order."
+                "כותרת הערת המחסן לא יכולה להיות סטטוס של הזמנה, אחרת כל הערה תעביר את ההזמנה."
             )
         if self.transmits_at_pickup and self.transmit_on == "claim":
             raise ValueError(
-                "When the awaiting pickup status sends the order to Cargo, it is set when "
-                "packing ends, not when it starts."
+                "כשהסטטוס 'ממתין לאיסוף' הוא גם זה ששולח ל-Cargo, הוא נכתב בסיום האריזה "
+                "ולא בתחילתה."
             )
         if self.status_preparing and self.status_preparing in names:
-            raise ValueError("The packing started status must not be one of the categories.")
+            raise ValueError("סטטוס ההכנה לא יכול להיות סטטוס של שלב או של המתנה לאיסוף.")
         if self.status_transmit and self.status_transmit in categories:
-            raise ValueError("The status that sends to Cargo must not be one of the categories.")
+            raise ValueError("הסטטוס ששולח ל-Cargo לא יכול להיות סטטוס של שלב.")
         return self
 
     def _stages_apart(self) -> None:
@@ -193,11 +194,13 @@ class WarehouseConfig(BaseModel):
         for stages in sharing.values():
             if len(stages) < 2:
                 continue
+            if any(stage.category not in MATCH_FIELDS for stage in stages):
+                raise ValueError(ONE_PURPOSE)
             texts = [normalize(stage.match) for stage in stages]
             if "" in texts[:-1] or len(set(texts)) != len(texts):
                 raise ValueError(
-                    "Each Konimbo status may be used for one purpose only, unless the stages "
-                    "that share it are told apart by different shipping method texts."
+                    "שלבים עם אותו סטטוס צריכים טקסט שונה משיטת המשלוח, ורק האחרון מביניהם "
+                    "יכול להישאר בלי טקסט."
                 )
 
     @classmethod
