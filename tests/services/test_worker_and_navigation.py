@@ -208,6 +208,30 @@ def test_releasing_and_heartbeats(services: Services, clock: ManualClock) -> Non
     assert services.work.current(DANA).fulfillment is None
 
 
+def test_returning_to_the_overview_keeps_progress_and_clears_the_category(
+    services: Services,
+) -> None:
+    services.sync.run()
+    services.work.choose(DANA, category=Category.URGENT, batch=None)
+    first = services.work.next(DANA).fulfillment
+    assert first is not None
+    act(services, DANA, first.id, Action.CONFIRM_PRODUCT, line_id=first.lines[0].id, quantity=1)
+
+    overview = services.work.release(DANA, first.id, overview=True)
+    assert overview.fulfillment is None and overview.position.category is None
+    assert overview.position.can_go_back
+    assert services.work.current(DANA) == overview
+    paused = services.work.show(DANA, first.id)
+    assert paused.state is FulfillmentState.PAUSED and paused.holder is None
+    assert paused.progress.units_confirmed == 1
+
+    next_order = services.work.next(DANA).fulfillment
+    assert next_order is not None and next_order.id != first.id
+    # A retry for the old order leaves the newer one open.
+    current = services.work.release(DANA, first.id, overview=True).fulfillment
+    assert current is not None and current.id == next_order.id
+
+
 def test_note_kinds_and_unconfirming(services: Services) -> None:
     services.sync.run()
     view = services.work.next(DANA).fulfillment
