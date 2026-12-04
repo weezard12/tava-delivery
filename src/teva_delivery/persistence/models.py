@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Numeric,
     String,
@@ -337,6 +338,8 @@ class Product(Base):
     item_id: Mapped[str] = mapped_column(String(40), primary_key=True)
     title: Mapped[str | None] = mapped_column(String(500), default=None)
     image_url: Mapped[str | None] = mapped_column(Text, default=None)
+    image_type: Mapped[str | None] = mapped_column(String(25), default=None)
+    image_data: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True, default=None)
     fetched_at: Mapped[datetime | None] = mapped_column(default=None)
     found: Mapped[bool] = mapped_column(Boolean, default=True)
     # The catalog (stock screen). ``quantity`` is None when the store keeps no stock for it.

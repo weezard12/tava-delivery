@@ -179,6 +179,13 @@ def token_similarity(spoken: str, written: str) -> float:
     written_forms = forms(written)
     if spoken_forms & written_forms:
         return 1.0 if spoken == written or spoken_forms & {written} else 0.95
+    # In modern Hebrew a word-final א, ע or ה may be barely audible (e.g. שפע).
+    # Keep this weaker than a real word match and require the remaining letters to agree.
+    if any(
+        len(stem) >= 3 and stem[-1] in "אעה" and stem[:-1] in prefix_forms(spoken)
+        for stem in prefix_forms(written)
+    ):
+        return 0.98
     best = 0.0
     for left in spoken_forms:
         for right in written_forms:

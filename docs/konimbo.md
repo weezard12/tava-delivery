@@ -12,7 +12,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 | `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page by the `X-Pagination-Links` header, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
-| `GET /items/{id}?attributes=id,title,images` | A product picture, a few per sync, cached. |
+| `GET /items/{id}?attributes=id,title,images` | A product picture for packing, a few per sync. |
 | `GET /items?attributes=id,title,code,quantity,inventory,visible&sort_by=id&page=…` | The stock screen: the catalog and its stock, 20 products a page, a few pages at a time. |
 
 The token travels as the `token` query parameter, as Konimbo documents, so httpx's own request
@@ -38,6 +38,10 @@ store knows changes the order's state; any other title only adds a line to its h
   | Pickup points (נקודות איסוף) | `הזמנה חדשה` | `נקודות` | yes |
   | Home courier (שליח עד הבית) | `הזמנה חדשה` | `שליח` | yes |
   | Self pickup (איסוף עצמי) | `הזמנה חדשה` | `איסוף עצמי בתיאום מראש בלבד` | no |
+
+  The warehouse queue lists the stages in this order. It sorts consolidation and self-pickup
+  by descending order number, urgent orders by phone number, and the other lists by ascending
+  order number. The awaiting-inventory filter also shows orders the warehouse placed on hold.
 
   None of the lists has a date limit. The last three share a status and are told apart by the
   text the office types in the admin's search box; Konimbo's API has no search, so the service
@@ -77,13 +81,16 @@ by default, limits it to the orders created in the last days):
 
 - A status with no orders is an empty listing (Konimbo answers it with `404`), never a reason to
   stop: the stages after it are still read.
-- A new order becomes a fulfillment in its stage, with its lines and its notes: the
+- A new order becomes a fulfillment in its stage, with its lines and its notes. The storefront's
+  quantity selector is omitted from packing lines, since each product row carries its quantity. The
   customer's order note and the comments the office wrote in the order history, each split
-  into packing notes (to confirm) and delivery notes (for the courier).
+  into packing notes (to confirm) and delivery notes (for the courier), are shown as plain text
+  with URLs and link metadata removed.
 - A known order is updated from Konimbo. Packing progress and confirmations stay here. A line
   that changed while being packed is flagged for the employee.
 - If the office moves an order between categories, the queue follows. If it moves it to
-  awaiting inventory, the order leaves the queue; moving it back means the stock arrived.
+  awaiting inventory, the order appears under the awaiting-inventory filter and leaves automatic
+  packing navigation until stock arrives.
 - An order that left every stage before packing started leaves the queue; one that is being
   packed is flagged for the employee instead. A listing can shift while it is paged (an order
   that leaves moves the later ones up a page), so an open order no listing showed is read on its
@@ -137,6 +144,14 @@ store, in any mode, and packing never changes the stock.
   it. A product is sold out when its stock, or one of its variants' stock, is at zero or
   below; sold-out products come first, then those whose orders wait for stock or that packers
   could not find.
+
+## Product pictures
+
+The import reads picture URLs from Konimbo and downloads raster images from the shop or Konimbo's
+image hosts over HTTPS. Set `TEVA_PRODUCT_IMAGE_HOSTS` to a JSON list of hostnames if the catalog
+uses another image host. The image bytes are stored in the active mode's database and served
+through the signed-in warehouse API. Missing images are retried after a day. An upgrade revisits
+old entries that cached a link or recorded no picture.
 
 ## Rate budget
 

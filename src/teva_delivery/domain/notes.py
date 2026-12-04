@@ -8,11 +8,22 @@ and confirmed rather than missed; the employee can change the kind on the screen
 
 import re
 from dataclasses import dataclass
+from html import unescape
+from html.parser import HTMLParser
 
 from .enums import NoteKind
 from .hebrew.text import normalize, tokens
 
 _SENTENCE_BREAK = re.compile(r"(?:\r?\n)+|(?<=[.!?;])\s+|\s+-\s+|\s*\|\s*")
+_URL = re.compile(r"(?:https?://|https?%3a%2f%2f|www\.)[^\s<>\[\]{}()\"'|]+", re.IGNORECASE)
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*((?:https?://|www\.)[^\s)]+)\s*\)", re.IGNORECASE)
+_LINK_METADATA = re.compile(
+    r"^(?:url|referrer|landing[ _-]?page|utm_[a-z_]+)\s*[:=]", re.IGNORECASE
+)
+_LINK_LABELS = frozenset(
+    normalize(label)
+    for label in ("קישור", "קישור להזמנה", "קישור למעקב", "מעקב משלוח", "לחצו כאן", "click here")
+)
 MAX_NOTE_LENGTH = 1000
 
 _DELIVERY = tuple(
@@ -111,6 +122,57 @@ class Instruction:
     kind: NoteKind
 
 
+class _NoteHTML(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.hidden: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self.hidden = tag
+        elif tag in {"br", "div", "li", "p"} and self.hidden is None:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == self.hidden:
+            self.hidden = None
+        elif tag in {"div", "li", "p"} and self.hidden is None:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.hidden is None:
+            self.parts.append(data)
+
+
+def clean_note(note: str | None) -> str:
+    """Read the text of a Konimbo note, leaving link and storefront metadata out."""
+    if not note:
+        return ""
+    parser = _NoteHTML()
+    text = unescape(note)
+    try:
+        parser.feed(text)
+        parser.close()
+        text = "".join(parser.parts)
+    except AssertionError:
+        # HTMLParser rejects malformed declarations. Clean the surrounding text anyway.
+        text = re.sub(r"<[^>]*>", "", text)
+    lines = []
+    for line in re.split(r"[\r\n|]+", text):
+        if _LINK_METADATA.match(line.strip()):
+            continue
+        line = _MARKDOWN_LINK.sub(r"\1", line)
+        # Keep punctuation and words next to a URL, so the instruction can still be split.
+        line = _URL.sub(lambda match: match[0][-1] if match[0][-1] in ".,;!?" else "", line)
+        line = re.sub(r"\(\s*\)|\[\s*\]", "", line)
+        line = " ".join(line.split()).strip(" :|()[]-\u200e\u200f")
+        label = normalize(line)
+        if label and label not in _LINK_LABELS:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _contains(text: str, phrases: tuple[str, ...]) -> bool:
     padded = f" {text} "
     return any(f" {phrase} " in padded or phrase in text.split() for phrase in phrases)
@@ -134,9 +196,9 @@ def classify(text: str, *, default: NoteKind) -> NoteKind:
 
 def split_instructions(note: str | None, *, default: NoteKind) -> list[Instruction]:
     """One customer note or office comment, as separate instructions in their original order."""
-    if not note or not note.strip():
+    text = clean_note(note)[:MAX_NOTE_LENGTH]
+    if not text:
         return []
-    text = note.strip()[:MAX_NOTE_LENGTH]
     parts = [part.strip(" ,.;") for part in _SENTENCE_BREAK.split(text)]
     pieces: list[str] = []
     for part in parts:

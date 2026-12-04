@@ -204,7 +204,7 @@ class Packing:
         if action is Action.GET_REMAINING_PRODUCTS:
             speech = remaining_speech(fulfillment)
             return Outcome(message=speech, speech=speech)
-        notes = [note for note in fulfillment.notes if note.kind != NoteKind.INFO]
+        notes = [note for note in fulfillment.notes if note.text and note.kind != NoteKind.INFO]
         if not notes:
             speech = "אין הערות להזמנה הזו."
         else:

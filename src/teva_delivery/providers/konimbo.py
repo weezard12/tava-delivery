@@ -35,6 +35,7 @@ import httpx
 from ..core.config import KONIMBO_URL
 from ..domain.enums import LineKind
 from ..domain.errors import ProviderError
+from ..domain.hebrew.text import normalize
 from ..domain.ports import (
     ProductInfo,
     ProductPage,
@@ -119,6 +120,7 @@ def _flag(value: object) -> bool | None:
 
 
 KEY_LENGTH = 120  # lines.store_key
+QUANTITY_SELECTOR = (normalize("בחר כמות"), normalize("כמות"))
 
 
 def unexpected(part: str, wanted: str, *, order: str | None = None) -> NoReturn:
@@ -173,6 +175,10 @@ def parse_order(data: dict[str, Any]) -> StoreOrder:
             continue
         title = _text(upgrade.get("title")) or "שדרוג"
         topic = _text(upgrade.get("topic_title"))
+        if (normalize(topic or ""), normalize(title)) == QUANTITY_SELECTOR:
+            # Konimbo includes the storefront's quantity selector among the upgrades.
+            # The actual quantity is already on the product row.
+            continue
         quantity = _quantity(upgrade.get("quantity") or 1)
         if quantity <= 0:
             continue
@@ -570,14 +576,8 @@ class KonimboClient:
             return None
         images = [image for image in data.get("images") or [] if isinstance(image, dict)]
         images.sort(key=lambda image: _quantity(image.get("position") or 0))
-        url = next(
-            (
-                str(image["url"])
-                for image in images
-                if isinstance(image.get("url"), str) and image["url"].startswith("https://")
-            ),
-            None,
-        )
+        urls = [url for image in images if (url := _image_url(image.get("url")))]
+        url = next((url for url in urls if url.startswith("https://")), urls[0] if urls else None)
         return ProductInfo(item_id=item_id, title=_text(data.get("title")), image_url=url)
 
     def list_products(self, page: int) -> ProductPage:
@@ -606,6 +606,17 @@ class KonimboClient:
             next_page=following if following is not None and following > page else None,
             total=int(total) if total.isdigit() else None,
         )
+
+
+def _image_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if url.startswith(("https://", "http://")):
+        return url
+    if url.startswith("//"):
+        return f"https:{url}"
+    return None
 
 
 def _path(value: str) -> str:

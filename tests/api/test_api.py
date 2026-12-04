@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from teva_delivery.app import create_app, services_of
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.domain.ports import PrintCredentials, PrintReceipt, Transcript
+from teva_delivery.persistence.models import Product
 from teva_delivery.providers.demo import DemoPrinter
 from teva_delivery.services.container import Services
 
@@ -66,6 +67,24 @@ def test_every_api_call_needs_a_workspace_session(client: TestClient) -> None:
     assert response.json()["detail"]
     forged = client.post("/api/v1/work/next", headers={**headers(), "X-CSRF-Token": "wrong"})
     assert forged.status_code == 403
+
+
+def test_cached_product_image_requires_sign_in_and_matches_the_active_store(
+    client: TestClient,
+) -> None:
+    with services(client).context.db.session(write=True) as session:
+        row = session.get(Product, "1003")
+        assert row is not None
+        row.image_type = "image/jpeg"
+        row.image_data = b"\xff\xd8\xffdemo picture"
+    path = "/api/v1/product-images/demo/1003"
+    assert client.get(path).status_code == 401
+    result = client.get(path, headers=headers())
+    assert result.status_code == 200
+    assert result.headers["content-type"] == "image/jpeg"
+    assert result.headers["cache-control"].startswith("private")
+    assert result.content == b"\xff\xd8\xffdemo picture"
+    assert client.get(path.replace("/demo/", "/safe/"), headers=headers()).status_code == 404
 
 
 def test_settings_are_for_admins(client: TestClient) -> None:

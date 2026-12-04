@@ -5,8 +5,8 @@ may act on far less than a sentence somebody pressed the button for. Only five t
 done without being asked for explicitly:
 
 - a product the order still needs, named on its own or in passing ("סרום שפע", "הנה סרום שפע
-  ועוד משהו"). Named without a verb it has to be named (nearly) in full: one word of a longer
-  name is a word of the conversation. Named with a verb ("שמתי סרום") it is a plain request;
+  ועוד משהו"). A short name is enough when it identifies one product. A single-word match
+  in an otherwise unmatched sentence needs a packing verb;
 - a packing note, only with a verb ("עטפתי באריזת מתנה");
 - taking a confirmation back, only with a clear word for it ("תבטל את הסבון");
 - completing the order, only when it is asked for in full ("סיימתי את ההזמנה", "תסגור את
@@ -46,13 +46,12 @@ from .commands import (
     mention_commands,
     resolve_mention,
 )
-from .matcher import Mention, find_mentions
+from .matcher import MatchResult, Mention, find_mentions
 from .text import normalize, significant, tokens
 
 # Longer than this is somebody talking, not somebody packing.
 MAX_WORDS = 16
-# A product named without a verb must score at least this against its name (the parser
-# itself takes 0.62): two words of a three-word name do, one word of it does not.
+# A product named without a verb must score at least this against its name.
 MIN_SCORE = 0.75
 # "No soap", "not the soap", "without the soap": not a request to pack it.
 NEGATIONS = MISSING_WORDS | frozenset(normalize(word) for word in ("לא", "בלי"))
@@ -80,8 +79,12 @@ def _score(mention: Mention) -> float:
     return mention.candidates[0][1] if mention.candidates else 0.0
 
 
-def _strong(mentions: list[Mention]) -> list[Mention]:
-    return [mention for mention in mentions if _score(mention) >= MIN_SCORE]
+def _strong(found: MatchResult) -> list[Mention]:
+    return [
+        mention
+        for mention in found.mentions
+        if _score(mention) >= MIN_SCORE and (len(mention.words) > 1 or not found.unmatched)
+    ]
 
 
 def _forbids(words: list[str], verbs: frozenset[str]) -> bool:
@@ -155,7 +158,7 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
     verb = has_any(words, VERBS)
     targets = (*open_lines, *context.notes) if verb else open_lines
     found = find_mentions(content, targets)
-    mentions = found.mentions if verb else _strong(found.mentions)
+    mentions = found.mentions if verb else _strong(found)
     if mentions:
         return ParseResult(commands=tuple(mention_commands(mentions, words)))
 
@@ -169,7 +172,7 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
 
     # A product that is already packed, named again: the screen says so and changes nothing.
     packed = tuple(line for line in context.lines if not context.is_open(line))
-    again = _strong(find_mentions(content, packed).mentions)
+    again = _strong(find_mentions(content, packed))
     if again:
         return ParseResult(commands=tuple(mention_commands(again, words)))
     return ParseResult(ignored="unrelated")

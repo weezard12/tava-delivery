@@ -28,6 +28,7 @@ from ..domain.ports import OrderStore, StoreProduct
 from ..persistence.models import Fulfillment, Line, Product, RuntimeSetting, SyncRun
 from .context import Context
 from .overview import run_view
+from .presenter import product_image_url
 from .sync import OPEN, Sync
 from .views import StockProductView, StockReadView, StockVariantView, StockView
 
@@ -372,7 +373,7 @@ class Stock:
             item_id=row.item_id,
             title=row.title or demand.title or "מוצר",
             code=row.code or demand.sku,
-            image_url=row.image_url,
+            image_url=product_image_url(self.context, row),
             quantity=row.quantity if row.listed else None,
             variants=variants if row.listed else [],
             in_catalog=row.listed,

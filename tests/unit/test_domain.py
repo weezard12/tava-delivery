@@ -42,6 +42,20 @@ def test_courtesy_is_information_and_empty_notes_are_nothing() -> None:
     assert split_instructions(None, default=NoteKind.PACKING) == []
 
 
+def test_provider_links_and_markup_leave_only_the_instructions() -> None:
+    note = (
+        "<div>לעטוף&nbsp;כמתנה (https://example.com/item)</div>"
+        '<p><a href="https://example.com/tracking">קישור למעקב</a></p>'
+        "<p>להשאיר ליד הדלת</p><p>utm_source=email</p>"
+    )
+    parts = split_instructions(note, default=NoteKind.PACKING)
+    assert [(part.text, part.kind) for part in parts] == [
+        ("לעטוף כמתנה", NoteKind.PACKING),
+        ("להשאיר ליד הדלת", NoteKind.DELIVERY),
+    ]
+    assert not split_instructions("URL: https://example.com/signed", default=NoteKind.PACKING)
+
+
 @pytest.mark.parametrize(
     ("text", "street", "city", "floor", "apartment"),
     [

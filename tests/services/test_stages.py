@@ -67,13 +67,22 @@ class Konimbo:
 
         self.transport = httpx.MockTransport(handler)
 
-    def place(self, status: str, shipping: str = HOME, payment: str = PAID, days: float = 0) -> str:
+    def place(
+        self,
+        status: str,
+        shipping: str = HOME,
+        payment: str = PAID,
+        days: float = 0,
+        *,
+        phone: str | None = None,
+    ) -> str:
         """One order, placed ``days`` ago (and a few minutes), the same one in every run."""
         age = timedelta(days=days, minutes=5)
         self.placed += 1
         number = self.placed
         # A customer of its own, so no two orders look like a duplicate.
-        name, phone, email = f"לקוח {number}", f"055-{number:07d}", f"c{number}@example.com"
+        name, email = f"לקוח {number}", f"c{number}@example.com"
+        phone = phone or f"055-{number:07d}"
         customer = (name, phone, email, f"הגפן {number}, חיפה")
         return self.store.add(
             1,
@@ -238,6 +247,38 @@ def test_an_order_the_listing_missed_is_read_before_it_leaves(
         if not request.url.path.endswith("/orders")
     )
     assert read_alone == sorted([kept, moved])
+
+
+def test_queue_follows_the_admin_lists_and_includes_orders_moved_to_waiting_stock(
+    live: Services, konimbo: Konimbo
+) -> None:
+    courier = konimbo.place(NEW, HOME)
+    consolidation = [konimbo.place(CONSOLIDATION) for _ in range(2)]
+    self_pickup = [konimbo.place(NEW, SELF_PICKUP) for _ in range(2)]
+    urgent_later = konimbo.place(URGENT, phone="059-1234567")
+    urgent_earlier = konimbo.place(URGENT, phone="050-1234567")
+    box = konimbo.place(NEW, BOX)
+    waiting = konimbo.place(AWAITING)
+    moved = konimbo.place(NEW, HOME)
+    live.sync.run()
+    konimbo.store.append_statuses(moved, [{"status_option_title": AWAITING, "username": "משרד"}])
+    live.sync.run()
+
+    def ids(category: Category | None = None) -> list[str]:
+        return [item.order_ids[0] for item in live.work.queue(DANA, category).items]
+
+    assert ids(Category.AWAITING_INVENTORY) == [waiting, moved]
+    assert ids(Category.REGULAR) == [courier]
+    assert ids() == [
+        waiting,
+        moved,
+        *reversed(consolidation),
+        urgent_earlier,
+        urgent_later,
+        box,
+        courier,
+        *reversed(self_pickup),
+    ]
 
 
 def test_the_service_reads_its_own_statuses_only_as_far_back_as_its_work(

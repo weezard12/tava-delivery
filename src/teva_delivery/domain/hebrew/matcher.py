@@ -44,9 +44,6 @@ class Target:
             words = significant(tokens(name))
             if words and tuple(words) not in phrases:
                 phrases.append(tuple(words))
-            # People name products by their first words: "סרום שפע" for a long title.
-            if len(words) > 2 and tuple(words[:2]) not in phrases:
-                phrases.append(tuple(words[:2]))
         return cls(id=id, kind=kind, label=label, phrases=tuple(phrases))
 
     @classmethod
@@ -98,12 +95,24 @@ class MatchResult:
         return used / total if total else 0.0
 
 
-def phrase_score(span: Sequence[str], phrase: Sequence[str]) -> float:
+def phrase_score(
+    span: Sequence[str], phrase: Sequence[str], *, allow_fragment: bool = False
+) -> float:
     """Recall over the phrase (did the speaker say its words?) and precision over the span."""
     if not span or not phrase:
         return 0.0
+    matched, similarity = _matched_words(span, phrase)
+    precision = matched / len(span)
+    score = 0.65 * similarity / len(phrase) + 0.35 * precision
+    if allow_fragment and matched == len(span) < len(phrase):
+        # Keep a fragment close to a full match so shared names trigger clarification.
+        score = max(score, 0.94 * similarity / matched)
+    return round(score, 4)
+
+
+def _matched_words(span: Sequence[str], phrase: Sequence[str]) -> tuple[int, float]:
     used: set[int] = set()
-    recall = 0.0
+    similarity = 0.0
     for written in phrase:
         best, best_index = 0.0, -1
         for index, spoken in enumerate(span):
@@ -114,15 +123,16 @@ def phrase_score(span: Sequence[str], phrase: Sequence[str]) -> float:
                 best, best_index = score, index
         if best_index >= 0 and best >= MATCH_WORD:
             used.add(best_index)
-            recall += best
-    if not used:
-        return 0.0
-    precision = len(used) / len(span)
-    return round(0.65 * (recall / len(phrase)) + 0.35 * precision, 4)
+            similarity += best
+    return len(used), similarity
 
 
 def target_score(span: Sequence[str], target: Target) -> float:
-    return max((phrase_score(span, phrase) for phrase in target.phrases), default=0.0)
+    allow_fragment = target.kind == "line"
+    return max(
+        (phrase_score(span, phrase, allow_fragment=allow_fragment) for phrase in target.phrases),
+        default=0.0,
+    )
 
 
 def _is_plural(span: Sequence[str], target: Target) -> bool:

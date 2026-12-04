@@ -22,7 +22,7 @@ from ..domain.enums import (
     ShipmentState,
     ShippingProfile,
 )
-from ..domain.errors import message_for
+from ..domain.errors import ServiceError, message_for
 from ..domain.identity import Principal
 from ..persistence.models import (
     Fulfillment,
@@ -35,6 +35,7 @@ from ..persistence.models import (
     ProductAlias,
     Shipment,
 )
+from ..providers.product_images import Picture
 from .completion import Completion, latest_shipment, prints_for
 from .context import Context
 from .records import held_by, jobs_for
@@ -63,6 +64,12 @@ def item_key(line: Line) -> str | None:
         return f"item:{line.item_id}"
     if line.sku:
         return f"sku:{line.sku}"
+    return None
+
+
+def product_image_url(context: Context, product: Product) -> str | None:
+    if context.settings.product_images and product.image_type:
+        return f"/api/v1/product-images/{context.store_kind}/{product.item_id}"
     return None
 
 
@@ -206,7 +213,7 @@ class Presenter:
             upstream_warning=fulfillment.upstream_warning,
             orders=[order_summary(order, config) for order in self._orders(fulfillment)],
             lines=[self._line(line, images, aliases) for line in lines],
-            notes=[self._note(note) for note in fulfillment.notes],
+            notes=[self._note(note) for note in fulfillment.notes if note.text],
             progress=progress_view(progress_of(fulfillment)),
             holder=holder_view(fulfillment, viewer, now),
             editable=state == FulfillmentState.PACKING and held_by(fulfillment, viewer.id, now),
@@ -230,11 +237,17 @@ class Presenter:
     ) -> QueueItem:
         orders = self._orders(fulfillment)
         lines = active_lines(fulfillment)
+        state = FulfillmentState(fulfillment.state)
+        category = (
+            Category.AWAITING_INVENTORY
+            if state is FulfillmentState.AWAITING_INVENTORY
+            else Category(fulfillment.category)
+        )
         return QueueItem(
             id=fulfillment.id,
-            state=FulfillmentState(fulfillment.state),
-            category=Category(fulfillment.category),
-            urgent=fulfillment.category == Category.URGENT,
+            state=state,
+            category=category,
+            urgent=category is Category.URGENT,
             order_ids=[order.id for order in orders],
             customer_name=orders[0].customer_name if orders else None,
             lines=len(lines),
@@ -260,7 +273,15 @@ class Presenter:
         if not ids or not self.context.settings.product_images:
             return {}
         rows = session.scalars(select(Product).where(Product.item_id.in_(ids))).all()
-        return {row.item_id: row.image_url for row in rows}
+        return {row.item_id: product_image_url(self.context, row) for row in rows}
+
+    def product_image(self, store: str, item_id: str) -> Picture:
+        if store == self.context.store_kind and self.context.settings.product_images:
+            with self.context.db.session() as session:
+                row = session.get(Product, item_id)
+                if row and row.image_type and row.image_data:
+                    return Picture(row.image_type, row.image_data)
+        raise ServiceError("not_found")
 
     def _aliases(self, session: Session, lines: Iterable[Line]) -> dict[str, list[str]]:
         keys = {key for line in lines if (key := item_key(line))}
