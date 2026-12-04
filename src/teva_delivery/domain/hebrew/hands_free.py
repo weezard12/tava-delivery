@@ -7,7 +7,7 @@ done without being asked for explicitly:
 - a product the order still needs, named on its own or in passing ("סרום שפע", "הנה סרום שפע
   ועוד משהו"). A short name is enough when it identifies one product. A single-word match
   in an otherwise unmatched sentence needs a packing verb;
-- a packing note, only with a verb ("עטפתי באריזת מתנה");
+- a packing note, with a verb ("עטפתי באריזת מתנה", "ביצעתי");
 - taking a confirmation back, only with a clear word for it ("תבטל את הסבון");
 - completing the order, only when it is asked for in full ("סיימתי את ההזמנה", "תסגור את
   ההזמנה"): it starts the shipment, so a bare "סיימתי" is a word of the conversation. The
@@ -34,27 +34,28 @@ from .commands import (
     MISSING_WORDS,
     NAV_VERBS,
     NEXT_WORDS,
-    NOTES_WORDS,
+    NOTE_NEGATIONS,
     ORDER_WORDS,
     QUESTION_WORDS,
     Command,
     OrderContext,
     ParseResult,
     answer_clarification,
+    confirm_note,
     content_words,
     has_any,
     mention_commands,
     resolve_mention,
 )
 from .matcher import MatchResult, Mention, find_mentions
-from .text import normalize, significant, tokens
+from .text import normalize, tokens
 
 # Longer than this is somebody talking, not somebody packing.
 MAX_WORDS = 16
 # A product named without a verb must score at least this against its name.
 MIN_SCORE = 0.75
 # "No soap", "not the soap", "without the soap": not a request to pack it.
-NEGATIONS = MISSING_WORDS | frozenset(normalize(word) for word in ("לא", "בלי"))
+NEGATIONS = MISSING_WORDS | (NOTE_NEGATIONS - {normalize("אל")})
 # "יש" is a request at the packing table and a remark everywhere else.
 VERBS = CONFIRM_VERBS - frozenset({normalize("יש")})
 # Taking something back needs a verb that means it. "אופס" and "טעות" are said about anything.
@@ -121,12 +122,13 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
     open_context = replace(context, lines=open_lines)
     # The answer to a question the screen asked ("הכתום") is an answer wherever it is heard.
     answered = answer_clarification(words, open_context)
-    if answered is not None:
+    if answered is not None and answered.clarification_cancelled:
         return answered
-
     question = has_any(words, QUESTION_WORDS) or transcript.strip().endswith("?")
     if question or has_any(words, NEGATIONS):
         return ParseResult(ignored="unrelated")
+    if answered is not None:
+        return answered
 
     # "הבאה" is said about anything; "go to the next order" is a request.
     if _asks_for_next_order(words):
@@ -136,6 +138,9 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
         # A packed order, or none open: there is nothing to pack, so no product, note or
         # "cancel" is anybody's request, and the next order was the only thing to hear.
         return ParseResult(ignored="unrelated")
+
+    if context.notes and (note := confirm_note(words, context)):
+        return ParseResult(commands=(note,))
 
     if _asks_to_complete(words):
         return ParseResult(commands=(Command(Action.COMPLETE_ORDER, words=transcript),))
@@ -161,14 +166,6 @@ def parse_hands_free(transcript: str, context: OrderContext) -> ParseResult:
     mentions = found.mentions if verb else _strong(found)
     if mentions:
         return ParseResult(commands=tuple(mention_commands(mentions, words)))
-
-    if (
-        verb
-        and has_any(words, NOTES_WORDS)
-        and not [word for word in significant(content) if word not in NOTES_WORDS]
-    ):
-        # "ביצעתי את ההערה": the only open packing note, if there is exactly one.
-        return ParseResult(commands=(Command(Action.CONFIRM_ORDER_NOTE, words=transcript),))
 
     # A product that is already packed, named again: the screen says so and changes nothing.
     packed = tuple(line for line in context.lines if not context.is_open(line))

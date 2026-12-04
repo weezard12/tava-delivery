@@ -49,7 +49,7 @@ A sentence recognised below `stt_min_confidence` (default 0.45) is asked again, 
 | תבטל את המוצר האחרון, תוריד את הסבון | `undo_product_confirmation` |
 | מה עוד חסר? | `get_remaining_products` |
 | מה ההערות?, תקריא את ההערות | `read_order_notes` |
-| עטפתי באריזת מתנה (words of the note), עשיתי את ההערה (the only open one) | `confirm_order_note` |
+| ביצעתי, בוצע, עשיתי, ביצעתי את הוראת האריזה, עטפתי באריזת מתנה | `confirm_order_note`. If several instructions are open and the command names none, the screen asks which one. |
 | חסר לנו סבון, אין במלאי שתי משחות | `report_missing_inventory` |
 | סיימתי, סיים הזמנה | `complete_order` |
 | תדפיס מדבקה, שלוף לי מדבקה, תדפיס שוב | `print_shipping_label` (again: reprint) |
@@ -76,7 +76,7 @@ somebody pressed the button for, because everything said in the room arrives:
 | A product the order still needs, named on its own or in passing ("סרום שפע", "הנה משחת שיניים") | `confirm_product`. Without a verb the name has to be said (nearly) in full: two words of a three-word name count, one word of it does not. The quantity said ("שתי משחות") counts |
 | A verb and a product ("שמתי סבון") | `confirm_product`, with the usual leniency |
 | A name two open products share | the question, answered by the next sentence ("הכתום", "השני") |
-| A verb and a note ("עטפתי באריזת מתנה", "עשיתי את ההערה") | `confirm_order_note`. A note is never confirmed without a verb |
+| A confirmation by itself ("ביצעתי", "בוצע", "עשיתי") or a verb and a note ("עטפתי באריזת מתנה", "ביצעתי את הוראת האריזה") | `confirm_order_note`. When several instructions are open, name the instruction or answer the screen's question |
 | "תבטל את סבון זית", "תבטל את האחרון" | `undo_product_confirmation`. Only a clear word for it: "אופס" and "טעות" are said about anything |
 | "סיימתי את ההזמנה", "תסגור את ההזמנה" | `complete_order`. Only said in full, with the word "order" in a sentence of at most 6 words: completing starts the shipment and the label, so a bare "סיימתי", "גמרנו" or "ההזמנה מוכנה" is a word of the conversation. The packing rule applies as for the button: while a product or note is not marked it is refused, and the answer, read aloud, says what is left. In normal mode the write to the real store is confirmed on the screen as for any voice command |
 | "עבור להזמנה הבאה", "תביא את ההזמנה הבאה" | `next_order`. Only said in full: "הבאה" alone is a word of the conversation. The same rule as the button applies: while the packer holds an order that is not completed it is refused, and the answer, read aloud, says what is left (or that the order has to be completed first) |

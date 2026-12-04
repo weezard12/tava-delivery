@@ -10,6 +10,7 @@ from ..domain import packing
 from ..domain.enums import (
     CATEGORY_LABELS,
     USABLE_SHIPMENT_STATES,
+    Action,
     Category,
     FulfillmentState,
     JobKind,
@@ -186,11 +187,17 @@ class Presenter:
             and fulfillment.clarification_until is not None
             and fulfillment.clarification_until > now
         ):
+            pending = fulfillment.clarification
+            # The screen uses candidate IDs for product buttons. Packing notes already
+            # have their own buttons, and their IDs can overlap with product IDs.
+            product_candidates = (
+                []
+                if pending.get("action") == Action.CONFIRM_ORDER_NOTE
+                else pending.get("candidates", [])
+            )
             clarification = ClarificationView(
-                question=str(fulfillment.clarification.get("question", "")),
-                candidates=[
-                    int(value) for value in fulfillment.clarification.get("candidates", [])
-                ],
+                question=str(pending.get("question", "")),
+                candidates=[int(value) for value in product_candidates],
             )
         auto_print_due = (
             config.auto_print

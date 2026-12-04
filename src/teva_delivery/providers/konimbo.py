@@ -45,6 +45,7 @@ from ..domain.ports import (
     StoreProduct,
     StoreStatus,
 )
+from .product_images import KONIMBO_CDN
 
 logger = logging.getLogger("teva_delivery.konimbo")
 
@@ -55,7 +56,7 @@ ORDER_FIELDS = (
 )
 ITEM_FIELDS = "id,title,images"
 # The catalog's stock: simple stock (quantity) and the stock of each variant (inventory).
-PRODUCT_FIELDS = "id,title,code,quantity,inventory,visible"
+PRODUCT_FIELDS = "id,title,code,quantity,inventory,visible,images"
 MAX_VARIANTS = 100
 WINDOW_SECONDS = 600
 MAX_PAGES = 50
@@ -243,6 +244,7 @@ def parse_product(data: dict[str, Any]) -> StoreProduct | None:
                 free=_stock(entry.get("free")),
             )
         )
+    images = _image_urls(data)
     return StoreProduct(
         item_id=item_id,
         title=_text(data.get("title")),
@@ -250,6 +252,7 @@ def parse_product(data: dict[str, Any]) -> StoreProduct | None:
         quantity=_stock(data.get("quantity")),
         visible=_flag(data.get("visible")),
         variants=tuple(variants),
+        image_url=images[0] if images else None,
     )
 
 
@@ -574,11 +577,13 @@ class KonimboClient:
         data = self._json(response)
         if not isinstance(data, dict):
             return None
-        images = [image for image in data.get("images") or [] if isinstance(image, dict)]
-        images.sort(key=lambda image: _quantity(image.get("position") or 0))
-        urls = [url for image in images if (url := _image_url(image.get("url")))]
-        url = next((url for url in urls if url.startswith("https://")), urls[0] if urls else None)
-        return ProductInfo(item_id=item_id, title=_text(data.get("title")), image_url=url)
+        urls = _image_urls(data)
+        return ProductInfo(
+            item_id=item_id,
+            title=_text(data.get("title")),
+            image_url=urls[0] if urls else None,
+            alternate_images=urls[1:],
+        )
 
     def list_products(self, page: int) -> ProductPage:
         """One page of the catalog (Konimbo pages by 20), oldest product first, so a new
@@ -608,6 +613,21 @@ class KonimboClient:
         )
 
 
+def _image_urls(data: dict[str, Any]) -> tuple[str, ...]:
+    raw = data.get("images")
+    entries: list[object] = raw if isinstance(raw, list) else [raw]
+    images = [entry if isinstance(entry, dict) else {"url": entry} for entry in entries]
+    images.sort(key=lambda image: _quantity(image.get("position") or 0))
+    candidates = [
+        value
+        for image in images
+        for field in ("url", "image_url", "image_path")
+        if (value := _image_url(image.get(field)))
+    ]
+    urls = tuple(dict.fromkeys(candidates))
+    return tuple(sorted(urls, key=lambda url: not url.startswith("https://")))
+
+
 def _image_url(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -616,6 +636,8 @@ def _image_url(value: object) -> str | None:
         return url
     if url.startswith("//"):
         return f"https:{url}"
+    if url.startswith(("/system/photos/", "system/photos/")):
+        return f"https://{KONIMBO_CDN}/{url.lstrip('/')}"
     return None
 
 

@@ -4,9 +4,9 @@ import pytest
 from sqlalchemy import select
 
 from teva_delivery.core.clock import ManualClock
-from teva_delivery.domain.enums import Action, FulfillmentState
+from teva_delivery.domain.enums import Action, FulfillmentState, NoteKind, NoteSource
 from teva_delivery.domain.ports import ProposedAction, Transcript
-from teva_delivery.persistence.models import Utterance
+from teva_delivery.persistence.models import Note, Utterance
 from teva_delivery.services.container import Services
 from teva_delivery.services.views import FulfillmentView, VoiceResult
 
@@ -342,9 +342,41 @@ def test_a_packing_note_needs_a_verb(opened: tuple[Services, FulfillmentView]) -
     said = overhear(services, view, "לצרף את ההזמנה הקודמת של הלקוח")
     assert said.outcome == "ignored"
     assert services.work.show(DANA, view.id).progress.notes_open == 1
-    done = overhear(services, view, "עשיתי את ההערה")
+    done = overhear(services, view, "ביצעתי")
     assert done.outcome == "executed" and done.speech == "ההוראה אושרה"
     assert services.work.show(DANA, view.id).progress.notes_open == 0
+
+
+def test_vague_confirmation_asks_which_open_packing_note(
+    opened: tuple[Services, FulfillmentView],
+    clock: ManualClock,
+) -> None:
+    services, view = opened
+    with services.context.db.session(write=True) as session:
+        session.add(
+            Note(
+                fulfillment_id=view.id,
+                source=NoteSource.WAREHOUSE,
+                kind=NoteKind.PACKING,
+                store_key="warehouse:extra",
+                position=99,
+                text="לצרף ברכה ליום הולדת",
+            )
+        )
+    question = overhear(services, view, "ביצעתי")
+    assert question.outcome == "clarify" and "לצרף ברכה ליום הולדת" in question.speech
+    assert question.fulfillment is not None and question.fulfillment.clarification is not None
+    assert question.fulfillment.clarification.candidates == []
+    assert services.work.show(DANA, view.id).progress.notes_open == 2
+    answer = overhear(services, view, "השנייה")
+    assert answer.outcome == "executed" and answer.fulfillment is not None
+    assert [note.text for note in answer.fulfillment.notes if note.confirmed] == [
+        "לצרף ברכה ליום הולדת"
+    ]
+    clock.advance(10)
+    done = overhear(services, view, "בוצע")
+    assert done.outcome == "executed" and done.fulfillment is not None
+    assert done.fulfillment.progress.notes_open == 0
 
 
 def test_hands_free_audio_is_recognised_then_read_the_same_way(

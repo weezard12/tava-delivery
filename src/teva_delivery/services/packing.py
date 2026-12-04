@@ -345,6 +345,12 @@ class Packing:
             note = open_notes[0]
         else:
             note = self._note(fulfillment, request.note_id)
+        if (
+            fulfillment.clarification
+            and fulfillment.clarification.get("action") == Action.CONFIRM_ORDER_NOTE
+        ):
+            fulfillment.clarification = None
+            fulfillment.clarification_until = None
         if note.confirmed_at is None:
             note.confirmed_at = self.context.now()
             note.confirmed_by = actor.id

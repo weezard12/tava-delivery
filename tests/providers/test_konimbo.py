@@ -275,12 +275,18 @@ def test_product_images_come_from_the_first_https_image() -> None:
                     {"url": "http://insecure/x.jpg", "position": 0},
                     {"url": "https://cdn.example/b.jpg", "position": 2},
                     {"url": "https://cdn.example/a.jpg", "position": 1},
+                    {"image_path": "/system/photos/123/original/a.jpg", "position": 3},
                 ],
             },
         )
 
     product = client(handler).get_product("7")
     assert product is not None and product.image_url == "https://cdn.example/a.jpg"
+    assert product.alternate_images == (
+        "https://cdn.example/b.jpg",
+        "https://d3m9l0v76dty0.cloudfront.net/system/photos/123/original/a.jpg",
+        "http://insecure/x.jpg",
+    )
     assert client(handler).get_product("8") is None
 
 

@@ -93,13 +93,23 @@ def test_a_packing_note_is_confirmed_by_repeating_it() -> None:
     assert (command.action, command.target_id) == (Action.CONFIRM_ORDER_NOTE, 10)
 
 
-@pytest.mark.parametrize("transcript", ["עשיתי את ההערה", "ביצעתי את ההערה", "טיפלתי בהערה"])
+@pytest.mark.parametrize(
+    "transcript",
+    ["ביצעתי", "בוצע", "ביצעתי את הוראת האריזה", "עשיתי את ההערה", "טיפלתי בהערה"],
+)
 def test_the_note_without_its_words_means_the_only_open_one(transcript: str) -> None:
     command = only(transcript)
     assert (command.action, command.target_id, command.unknown) == (
         Action.CONFIRM_ORDER_NOTE,
         None,
         None,
+    )
+
+
+@pytest.mark.parametrize("transcript", ["לא ביצעתי", "ביצעתי?", "בוצע בבנק"])
+def test_a_note_is_not_confirmed_by_a_question_or_unrelated_statement(transcript: str) -> None:
+    assert all(
+        command.action != Action.CONFIRM_ORDER_NOTE for command in parse(transcript, ORDER).commands
     )
 
 

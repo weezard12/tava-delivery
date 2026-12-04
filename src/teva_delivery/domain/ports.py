@@ -63,6 +63,7 @@ class ProductInfo:
     item_id: str
     title: str | None
     image_url: str | None
+    alternate_images: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ class StoreProduct:
     quantity: int | None
     visible: bool | None = None
     variants: tuple[StockVariant, ...] = ()
+    image_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
