@@ -139,6 +139,13 @@ def test_packing_over_http(client: TestClient, clock: ManualClock) -> None:
     assert again.status_code == 409
     assert again.json()["code"] == "already_printed"
 
+    order_path = f"/api/v1/fulfillments/{order['id']}"
+    packed = client.get(order_path, headers=headers()).json()
+    overview = client.post(f"{order_path}/release?overview=true", headers=headers())
+    assert overview.status_code == 200 and overview.json()["fulfillment"] is None
+    assert client.get("/api/v1/work", headers=headers()).json()["fulfillment"] is None
+    assert client.get(order_path, headers=headers()).json() == packed
+
 
 def test_errors_carry_a_code_and_a_hebrew_message(client: TestClient) -> None:
     missing = client.get("/api/v1/fulfillments/9999", headers=headers())

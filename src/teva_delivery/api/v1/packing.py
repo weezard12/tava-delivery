@@ -80,8 +80,10 @@ def heartbeat(services: ServicesDep, actor: Actor, fulfillment_id: int) -> Respo
 
 
 @router.post("/fulfillments/{fulfillment_id}/release")
-def release(services: ServicesDep, actor: Actor, fulfillment_id: int) -> WorkView:
-    return services.work.release(actor, fulfillment_id)
+def release(
+    services: ServicesDep, actor: Actor, fulfillment_id: int, overview: bool = False
+) -> WorkView:
+    return services.work.release(actor, fulfillment_id, overview=overview)
 
 
 @router.post("/fulfillments/{fulfillment_id}/skip")

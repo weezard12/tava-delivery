@@ -410,15 +410,19 @@ class Work:
             raise ServiceError("order_not_finished", message=left)
         raise ServiceError("order_not_completed")
 
-    def release(self, actor: Principal, fulfillment_id: int) -> WorkView:
-        """Pause: put the order back with its progress, and stand on nothing."""
+    def release(self, actor: Principal, fulfillment_id: int, *, overview: bool = False) -> WorkView:
+        """Pause a claimed order, or leave the displayed order for the packing overview."""
         context = self.context
         with context.db.session(write=True) as session:
             row = self._session_of(session, actor)
+            if overview and row.current_id != fulfillment_id:
+                # A retry or a stale tab cannot close a different order.
+                current = session.get(Fulfillment, row.current_id) if row.current_id else None
+                return self._view(session, actor, row, current)
             fulfillment = get_fulfillment(session, fulfillment_id, lock=True)
-            if fulfillment.state != FulfillmentState.PACKING:
-                raise ServiceError("not_claimed")
-            if fulfillment.assigned_to != actor.id:
+            if not overview and (
+                fulfillment.state != FulfillmentState.PACKING or fulfillment.assigned_to != actor.id
+            ):
                 raise ServiceError("not_claimed")
             self._leave(session, actor, fulfillment)
             if row.current_id == fulfillment_id:
@@ -427,6 +431,10 @@ class Work:
                     fulfillment_id,
                 ][-HISTORY_LIMIT:]
                 row.current_id = None
+                if overview:
+                    row.category = None
+                    row.batch = []
+                row.updated_at = context.now()
             return self._view(session, actor, row, None)
 
     def skip(self, actor: Principal, fulfillment_id: int, reason: str | None) -> WorkView:
