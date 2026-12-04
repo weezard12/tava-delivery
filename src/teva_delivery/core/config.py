@@ -153,6 +153,7 @@ class Settings(BaseSettings):
     konimbo_request_budget: int = Field(default=70, ge=5, le=100)
     product_images: bool = True
     product_image_fetches_per_sync: int = Field(default=10, ge=0, le=50)
+    product_image_hosts: list[str] = Field(default_factory=list)
     # The stock screen: how often the catalog is read (0 turns it off; a page of 20 products
     # per request, only while the budget keeps room for the import).
     stock_sync_minutes: float = Field(default=10, ge=0, le=1440)

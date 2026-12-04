@@ -9,13 +9,15 @@ packer marks what went in, reports what is missing, or pauses or skips the order
 """
 
 from datetime import timedelta
+from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import ColumnElement, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..domain.enums import (
     CATEGORY_LABELS,
     QUEUE_CATEGORIES,
+    STAGE_ORDER,
     Action,
     Category,
     EventKind,
@@ -26,7 +28,7 @@ from ..domain.enums import (
 from ..domain.errors import ServiceError
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
-from ..persistence.models import Fulfillment, WorkSession
+from ..persistence.models import Fulfillment, Order, WorkSession
 from .completion import PURPOSE_INVENTORY, PURPOSE_RESTORE, Completion, jobs_with, store_job
 from .context import Context
 from .packing import ActionInput, Packing, amount
@@ -56,9 +58,29 @@ LISTED = (
     FulfillmentState.AWAITING_INVENTORY,
     FulfillmentState.PACKED,
 )
-CATEGORY_ORDER = {category: index for index, category in enumerate(QUEUE_CATEGORIES)}
+CATEGORY_ORDER = {category.value: index for index, category in enumerate(STAGE_ORDER)}
 # Products named when an order is not finished; the rest are counted.
 UNFINISHED_NAMED = 3
+
+
+def _queue_order() -> tuple[ColumnElement[Any], ...]:
+    """The office's stage order and the within-stage sort from its Konimbo lists."""
+    category = case(
+        (Fulfillment.state == FulfillmentState.AWAITING_INVENTORY, Category.AWAITING_INVENTORY),
+        else_=Fulfillment.category,
+    )
+    rank = case(CATEGORY_ORDER, value=category, else_=len(CATEGORY_ORDER))
+    newest_first = category.in_((Category.CONSOLIDATION, Category.SELF_PICKUP))
+    number = Order.id
+    # Konimbo IDs are decimal strings. Sort by length first to preserve their numeric order.
+    return (
+        rank,
+        case((category == Category.URGENT, Order.phone)).asc().nulls_last(),
+        case((newest_first, -func.length(number)), else_=func.length(number)),
+        case((newest_first, number)).desc(),
+        number.asc(),
+        Fulfillment.id.asc(),
+    )
 
 
 def unfinished(fulfillment: Fulfillment) -> str | None:
@@ -302,19 +324,16 @@ class Work:
             return None
         # Rank without locking, then lock one order at a time: locking every candidate would
         # leave nothing for a packer asking at the same moment.
-        rank = case(
-            {category.value: index for category, index in CATEGORY_ORDER.items()},
-            value=Fulfillment.category,
-            else_=len(CATEGORY_ORDER),
+        query = (
+            select(Fulfillment.id)
+            .outerjoin(Order, Order.id == Fulfillment.primary_order_id)
+            .where(Fulfillment.state == FulfillmentState.READY)
         )
-        query = select(Fulfillment.id).where(Fulfillment.state == FulfillmentState.READY)
         if row.category:
             query = query.where(Fulfillment.category == row.category)
         if row.current_id is not None:
             query = query.where(Fulfillment.id != row.current_id)
-        ids = session.scalars(
-            query.order_by(rank, Fulfillment.queued_at, Fulfillment.id).limit(QUEUE_LIMIT)
-        ).all()
+        ids = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
         for fulfillment_id in ids:
             fulfillment = session.scalars(
                 select(Fulfillment)
@@ -523,24 +542,22 @@ class Work:
                     Fulfillment.state == FulfillmentState.REVIEW
                 )
             )
-            query = select(Fulfillment).where(Fulfillment.state.in_(list(LISTED)))
-            if category is not None:
-                query = query.where(Fulfillment.category == category)
-            rows = session.scalars(
-                query.order_by(Fulfillment.queued_at, Fulfillment.id).limit(QUEUE_LIMIT)
-            ).all()
-            ordered = sorted(
-                rows,
-                key=lambda item: (
-                    CATEGORY_ORDER.get(Category(item.category), 99),
-                    item.queued_at,
-                ),
+            query = (
+                select(Fulfillment)
+                .outerjoin(Order, Order.id == Fulfillment.primary_order_id)
+                .where(Fulfillment.state.in_(list(LISTED)))
             )
+            waiting = Fulfillment.state == FulfillmentState.AWAITING_INVENTORY
+            if category is Category.AWAITING_INVENTORY:
+                query = query.where(or_(Fulfillment.category == category, waiting))
+            elif category is not None:
+                query = query.where(Fulfillment.category == category, ~waiting)
+            rows = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
             return QueueView(
                 counts=counts,
                 awaiting_inventory=int(awaiting or 0),
                 review=int(review or 0),
-                items=[self.presenter.queue_item(item, actor) for item in ordered],
+                items=[self.presenter.queue_item(item, actor) for item in rows],
             )
 
     # Inventory came back.

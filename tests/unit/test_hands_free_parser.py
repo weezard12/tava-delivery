@@ -36,6 +36,10 @@ def commands(transcript: str, context: OrderContext = ALL_OPEN) -> list[tuple[Ac
         # A word the speech model hears a little off.
         ("תה צמחיים מרגיעה", 5),
         ("סירום שפע", 1),
+        ("שף", 1),
+        ("סרום שף", 1),
+        ("זית", 2),
+        ("שיניים", 3),
     ],
 )
 def test_a_product_named_on_its_own_is_picked_up(transcript: str, target: int) -> None:
@@ -54,10 +58,29 @@ def test_a_quantity_is_read() -> None:
     assert [(c.target_id, c.quantity) for c in result.commands] == [(3, 2)]
 
 
-@pytest.mark.parametrize("transcript", ["סבון", "זית", "שיניים", "תה", "צמחים", "סרום"])
-def test_one_word_of_a_longer_name_is_a_word_of_the_conversation(transcript: str) -> None:
-    result = parse_hands_free(transcript, ALL_OPEN)
-    assert result.ignored == "unrelated" and not result.commands
+def test_a_one_word_fragment_in_a_conversation_does_not_confirm_a_product() -> None:
+    assert commands("קניתי היום סבון במכולת") == []
+
+
+def test_a_shared_fragment_needs_clarification_without_a_verb() -> None:
+    result = parse_hands_free("סרום", ALL_OPEN)
+    assert [(command.target_id, command.candidates) for command in result.commands] == [
+        (None, (1, 4))
+    ]
+
+
+def test_a_fragment_matches_past_the_first_words_of_a_long_title() -> None:
+    title = "תערובת צמחים אורגנית לעור יבש עם שמן לבנדר ופריחת הדרים"
+    line = Target.build(1, "line", title, [title])
+    assert commands("פריחת הדרים", OrderContext((line,), ())) == [(Action.CONFIRM_PRODUCT, 1)]
+
+
+def test_a_lost_final_sound_can_still_be_ambiguous() -> None:
+    same_sound = Target.build(6, "line", "שף", ["שף"])
+    result = parse_hands_free("שף", OrderContext((LINES[0], same_sound), ()))
+    assert [(command.target_id, command.candidates) for command in result.commands] == [
+        (None, (6, 1))
+    ]
 
 
 def test_a_verb_makes_a_short_name_a_request() -> None:

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -18,6 +19,7 @@ from teva_delivery.domain.errors import ProviderError
 from teva_delivery.domain.ports import ProductInfo
 from teva_delivery.persistence.models import RuntimeSetting, SyncRun
 from teva_delivery.providers import demo
+from teva_delivery.providers.product_images import download
 from teva_delivery.services.container import Services
 from teva_delivery.services.context import Providers
 from teva_delivery.services.stock import PAGES_PER_RUN, REQUEST_RESERVE, RUN_KIND, sold_out
@@ -219,15 +221,34 @@ def test_products_the_stock_screen_read_still_get_their_pictures(
     store = services.context.providers.store
     assert store is not None
 
+    looked_up: list[str] = []
+    downloads: list[str] = []
+    jpeg = b"\xff\xd8\xffdemo picture"
+
     def picture(item_id: str) -> ProductInfo:
+        looked_up.append(item_id)
         return ProductInfo(item_id=item_id, title=None, image_url=f"https://img.test/{item_id}.jpg")
 
+    def serve_image(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert "token" not in request.url.params and "authorization" not in request.headers
+        downloads.append(request.url.path)
+        return httpx.Response(200, content=jpeg)
+
+    def download_test_image(client: httpx.Client, source: str, hosts: set[str]) -> object:
+        with httpx.Client(transport=httpx.MockTransport(serve_image)) as media:
+            return download(media, source, {*hosts, "img.test"})
+
     monkeypatch.setattr(store, "get_product", picture)
+    monkeypatch.setattr("teva_delivery.services.sync.download", download_test_image)
     services.stock.read()  # the catalog first: a row for every product, no picture yet
     services.sync.run()
     view = services.stock.view()
-    assert product(view, "1003").image_url == "https://img.test/1003.jpg"
+    assert product(view, "1003").image_url == "/api/v1/product-images/demo/1003"
     # The catalog's title stays when the picture's answer has none.
     assert product(view, "1003").title == demo.PRODUCTS["1003"][0]
     opened = services.work.next(DANA).fulfillment
     assert opened is not None and all(line.image_url for line in opened.lines)
+    assert services.presenter.product_image("demo", "1003").content == jpeg
+    services.sync.run()
+    assert looked_up.count("1003") == downloads.count("/1003.jpg") == 1

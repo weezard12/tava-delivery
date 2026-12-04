@@ -25,6 +25,16 @@ from .schemas import KEY_PATTERN, ActionBody, ChooseBody, SkipBody, VoiceTextBod
 router = APIRouter()
 
 
+@router.get("/product-images/{store}/{item_id}")
+def product_image(services: ServicesDep, actor: Actor, store: str, item_id: str) -> Response:
+    picture = services.presenter.product_image(store, item_id)
+    return Response(
+        picture.content,
+        media_type=picture.media_type,
+        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get("/queue")
 def queue(services: ServicesDep, actor: Actor, category: Category | None = None) -> QueueView:
     return services.work.queue(actor, category)

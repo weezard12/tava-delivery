@@ -80,6 +80,17 @@ def test_parse_order_refuses_an_order_without_id() -> None:
         parse_order({"created_at": "2026-11-25T09:30:00Z"})
 
 
+def test_quantity_selector_is_not_a_packable_upgrade() -> None:
+    entry = order()
+    entry["upgrades"].insert(0, {"item_id": 7, "topic_title": "בחר כמות:", "title": "כמות"})
+    lines = parse_order(entry).lines
+    assert [(line.title, line.quantity) for line in lines] == [
+        ("סבון זית", 2),
+        ("סבון זית", 1),
+        ("תוספות: אריזת מתנה", 1),
+    ]
+
+
 def test_list_orders_follows_the_pagination_header() -> None:
     seen: list[httpx.URL] = []
 

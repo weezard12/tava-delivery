@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import httpx
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -38,7 +39,7 @@ from ..domain.enums import (
 )
 from ..domain.errors import ProviderError
 from ..domain.identity import SYSTEM_ACTOR
-from ..domain.notes import split_instructions
+from ..domain.notes import clean_note, split_instructions
 from ..domain.ports import OrderStore, StoreOrder
 from ..persistence.models import (
     DuplicateReview,
@@ -52,6 +53,7 @@ from ..persistence.models import (
     StatusOption,
     SyncRun,
 )
+from ..providers.product_images import download
 from .completion import OWN_MARKER, PURPOSE_INVENTORY, jobs_with
 from .context import Context
 from .records import audit, changed, log_event, move
@@ -79,6 +81,7 @@ STATUS_DISCOVERY_ORDERS = 100
 # Requests the import leaves to the writes and their read-backs: it reads a page only while
 # more are left, and the worker starts it only when its last run would still leave them.
 IMPORT_RESERVE = 15
+IMAGE_RETRY = timedelta(days=1)
 # Open orders the listings did not show, read one by one before they leave, per import.
 VERIFY_LIMIT = 10
 COUNTS = (
@@ -372,7 +375,7 @@ class Sync:
         row.phone_key = phone_key(store_order.phone)
         row.email_key = email_key(store_order.email)
         row.address_key = address_key(store_order.address)
-        row.note = store_order.note
+        row.note = clean_note(store_order.note) or None
         row.total_price = store_order.total_price
         row.shipping_id = store_order.shipping_id
         row.shipping_title = store_order.shipping_title
@@ -572,12 +575,22 @@ class Sync:
         existing = {note.store_key: note for note in fulfillment.notes if note.order_id == row.id}
         position = max((note.position for note in fulfillment.notes), default=-1) + 1
         keys = {key for key, *_ in wanted}
+        cleaned = {}
+        for key, note in existing.items():
+            if key not in keys and note.source != NoteSource.WAREHOUSE:
+                text = clean_note(note.text)
+                if text != note.text:
+                    note.text = text
+                    cleaned[(note.source, text)] = note
         added: set[str] = set()
         for key, source, kind, text in wanted:
             # The same comment on two statuses (Konimbo repeats them) is one note.
             if key in existing or key in added:
                 continue
             added.add(key)
+            if previous := cleaned.pop((source, text), None):
+                previous.store_key = key
+                continue
             fulfillment.notes.append(
                 Note(
                     order_id=row.id,
@@ -589,10 +602,10 @@ class Sync:
                 )
             )
             position += 1
-        for key, note in existing.items():
+        for note in existing.values():
             # A note the customer or office rewrote: the old text goes unless it was done.
             if (
-                key not in keys
+                note.store_key not in keys
                 and note.source != NoteSource.WAREHOUSE
                 and note.confirmed_at is None
             ):
@@ -807,38 +820,52 @@ class Sync:
         limit = context.settings.product_image_fetches_per_sync
         if store is None or not context.settings.product_images or limit == 0:
             return
+        retry_before = context.now() - IMAGE_RETRY
         with context.db.session() as session:
-            # A product the stock screen read has a row already, but no picture yet.
-            known = select(Product.item_id).where(Product.fetched_at.is_not(None))
+            known = select(Product.item_id).where(
+                or_(Product.image_type.is_not(None), Product.fetched_at > retry_before)
+            )
             wanted = session.scalars(
                 select(Line.item_id)
                 .join(Fulfillment, Fulfillment.id == Line.fulfillment_id)
                 .where(
                     Line.item_id.is_not(None),
                     Line.item_id.not_in(known),
+                    Line.removed.is_(False),
                     Fulfillment.state.in_(list(OPEN)),
                 )
                 .distinct()
+                .order_by(Line.item_id)
                 .limit(limit)
             ).all()
-        for item_id in wanted:
-            if item_id is None or store.requests_left < 10:
-                break
-            try:
-                product = store.get_product(item_id)
-            except ProviderError:
-                break
-            with context.db.session(write=True) as session:
-                row = session.get(Product, item_id)
-                if row is None:
-                    row = Product(item_id=item_id)
-                    session.add(row)
-                elif row.fetched_at is not None:
+        if not wanted:
+            return
+        extra_hosts = {host.strip().lower() for host in context.settings.product_image_hosts}
+        with httpx.Client(timeout=5, trust_env=False) as media:
+            for item_id in wanted:
+                if store.requests_left < 10:
+                    break
+                if item_id is None or not (item_id.isascii() and item_id.isdigit()):
                     continue
-                row.title = (product.title if product else None) or row.title
-                row.image_url = product.image_url if product else None
-                row.fetched_at = context.now()
-                row.found = product is not None
+                try:
+                    product = store.get_product(item_id)
+                except ProviderError:
+                    break
+                source = product.image_url if product else None
+                picture = download(media, source, extra_hosts) if source else None
+                with context.db.session(write=True) as session:
+                    row = session.get(Product, item_id, with_for_update=True)
+                    if row is None:
+                        row = Product(item_id=item_id)
+                        session.add(row)
+                    elif row.image_type is not None:
+                        continue
+                    row.title = (product.title if product else None) or row.title
+                    row.image_url = source
+                    row.image_type = picture.media_type if picture else None
+                    row.image_data = picture.content if picture else None
+                    row.fetched_at = context.now()
+                    row.found = product is not None
 
 
 def _aware(moment: datetime) -> datetime:
