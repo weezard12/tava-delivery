@@ -138,7 +138,10 @@ TRANSITIONS: dict[FulfillmentState, frozenset[FulfillmentState]] = {
     ),
     FulfillmentState.PACKED: frozenset({FulfillmentState.COMPLETED, FulfillmentState.PACKING}),
     FulfillmentState.COMPLETED: frozenset(),
-    FulfillmentState.CANCELLED: frozenset(),
+    # The import can return an order the office put back into a packing stage.
+    FulfillmentState.CANCELLED: frozenset(
+        {FulfillmentState.READY, FulfillmentState.AWAITING_INVENTORY, FulfillmentState.REVIEW}
+    ),
 }
 
 

@@ -42,6 +42,9 @@ store knows changes the order's state; any other title only adds a line to its h
   The warehouse queue lists the stages in this order. It sorts consolidation and self-pickup
   by descending order number, urgent orders by phone number, and the other lists by ascending
   order number. The awaiting-inventory filter also shows orders the warehouse placed on hold.
+  The queue shows the separate Konimbo counts from the last import that read every configured
+  listing. These count store orders in the six stages. Warehouse counts count packing units,
+  including local stock holds and duplicate decisions; safe-mode activity stays in that database.
 
   None of the lists has a date limit. The last three share a status and are told apart by the
   text the office types in the admin's search box; Konimbo's API has no search, so the service
@@ -91,11 +94,11 @@ by default, limits it to the orders created in the last days):
 - If the office moves an order between categories, the queue follows. If it moves it to
   awaiting inventory, the order appears under the awaiting-inventory filter and leaves automatic
   packing navigation until stock arrives.
-- An order that left every stage before packing started leaves the queue; one that is being
-  packed is flagged for the employee instead. A listing can shift while it is paged (an order
-  that leaves moves the later ones up a page), so an open order no listing showed is read on its
-  own (`GET /orders/{id}`, at most 10 an import) and leaves only if it is in no stage; one not
-  read yet waits for the next import.
+- Once Konimbo confirms that all of a packing unit's orders have left the stages, it leaves
+  the active queue. Progress is kept and an order in progress is flagged for the packer.
+  A listing can shift while it is paged, so missing orders are read individually
+  (`GET /orders/{id}`, at most 10 per import and least recently seen first). The sync reports
+  any orders still pending verification, and later runs continue that work.
 - The service's own statuses (packing started, sent to Cargo) hold every order the office ever
   moved there, so they are read only as far back as the oldest order the warehouse is working
   on, and not at all when it works on none.

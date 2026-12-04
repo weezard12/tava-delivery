@@ -56,6 +56,14 @@ def postgres(empty: Services) -> Services:
     return empty
 
 
+def test_the_queue_reads_the_last_konimbo_counts_from_postgres(empty: Services) -> None:
+    empty.context.store = "safe"
+    assert empty.work.queue(DANA).konimbo is None
+    run = empty.sync.run()
+    counts = empty.work.queue(DANA).konimbo
+    assert counts is not None and counts.total > 0 and counts.counted_at == run.started_at
+
+
 def test_an_order_from_the_queue_to_pickup(postgres: Services, clock: ManualClock) -> None:
     view = postgres.work.next(DANA).fulfillment
     assert view is not None
