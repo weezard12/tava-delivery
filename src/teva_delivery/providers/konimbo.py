@@ -1,14 +1,17 @@
 """Konimbo's order and product API (v1), as documented in github.com/konimbo/API-Documentation.
 
-Only documented endpoints are used: ``GET /orders`` (filtered by status and creation time),
+Only documented endpoints are used: ``GET /orders`` (filtered by status, payment status and
+creation time),
 ``GET /orders/{id}``, ``PUT /orders/{id}`` (append statuses), ``GET /items`` (the catalog and
 its stock, a page at a time) and ``GET /items/{id}``. Every read names the fields it wants
 (``attributes``), so payment card details are never asked for; any field that comes back
 unasked is dropped by the parser and never stored or logged.
 
-Konimbo allows 100 requests per 10 minutes per token and answers 401 both for a bad token and
-for a blocked one. The client keeps its own budget below that, so the warehouse never gets
-the store's token blocked. Two clients of one token (safe and normal mode) share one budget.
+Konimbo answers a listing with nothing in it with 404 ("No results found"), which here is an
+empty listing, never an error. It allows 100 requests per 10 minutes per token and answers 401
+both for a bad token and for a blocked one. The client keeps its own budget below that, so the
+warehouse never gets the store's token blocked. Two clients of one token (safe and normal
+mode) share one budget.
 
 A read-only client (safe mode) cannot write at all: ``append_status`` refuses, and below it
 the HTTP transport lets out only the four reads above (a GET with no body to ``/orders``,
@@ -367,6 +370,10 @@ class KonimboClient:
 
     # Requests.
 
+    def _listing(self, path: str, params: dict[str, str]) -> httpx.Response:
+        """A page of a listing; a 404 answer is Konimbo saying it found nothing."""
+        return self._request("GET", path, params=params, missing_ok=True)
+
     def _request(
         self,
         method: str,
@@ -374,6 +381,7 @@ class KonimboClient:
         *,
         params: dict[str, str] | None = None,
         body: dict[str, Any] | None = None,
+        missing_ok: bool = False,
     ) -> httpx.Response:
         self._budget.take()
         query = {"token": self._token, **(params or {})}
@@ -393,6 +401,9 @@ class KonimboClient:
             self._unreachable(method, path, type(failure).__name__)
             raise ProviderError("konimbo_unavailable", retryable=True, sent=write) from None
         self._observe_limit(response)
+        if missing_ok and response.status_code == 404:
+            # A listing with nothing in it, as Konimbo documents.
+            return response
         if response.status_code != 200:
             # The status and the endpoint, never the URL (the token is in it) or the body.
             logger.warning(
@@ -468,21 +479,41 @@ class KonimboClient:
     # The store port.
 
     def list_orders(
-        self, status: str | None, created_after: datetime, *, limit: int | None = None
+        self,
+        status: str | None,
+        created_after: datetime | None,
+        *,
+        payment_status: str | None = None,
+        limit: int | None = None,
+        reserve: int = 0,
     ) -> Iterator[StoreOrder]:
-        params = {
-            "attributes": ORDER_FIELDS,
-            "created_at_min": created_after.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "sort_by": "id",
-        }
+        """Every order of a listing, page by page. A page is asked for only while more than
+        ``reserve`` requests are left, so the writes keep their room; a listing cut short raises
+        (``konimbo_rate_limited``, or ``konimbo_listing_too_long`` past ``MAX_PAGES``), after the
+        orders of the pages read."""
+        params = {"attributes": ORDER_FIELDS, "sort_by": "id"}
+        if created_after is not None:
+            params["created_at_min"] = created_after.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         if status:
             params["status_option_title"] = status
+        if payment_status:
+            params["payment_status"] = payment_status
         page: int | None = 1
         seen_pages: set[int] = set()
         count = 0
-        while page is not None and page not in seen_pages and len(seen_pages) < MAX_PAGES:
+        while page is not None and page not in seen_pages:
+            if len(seen_pages) >= MAX_PAGES:
+                logger.warning(
+                    "A Konimbo listing has more pages than the import reads",
+                    extra={"event": {"code": "konimbo_listing_too_long", "pages": MAX_PAGES}},
+                )
+                raise ProviderError("konimbo_listing_too_long", sent=False)
+            if reserve and self._budget.left <= reserve:
+                raise ProviderError("konimbo_rate_limited", retryable=True, sent=False)
             seen_pages.add(page)
-            response = self._request("GET", "/orders", params={**params, "page": str(page)})
+            response = self._listing("/orders", {**params, "page": str(page)})
+            if response.status_code == 404:
+                return
             data = self._json(response)
             if not isinstance(data, list):
                 unexpected("orders", f"a list, not {type(data).__name__}")
@@ -554,11 +585,12 @@ class KonimboClient:
         product joins the last page instead of moving the others."""
         if page < 1 or page > 10_000:
             raise ProviderError("konimbo_rejected", sent=False)
-        response = self._request(
-            "GET",
-            "/items",
-            params={"attributes": PRODUCT_FIELDS, "sort_by": "id", "page": str(page)},
+        response = self._listing(
+            "/items", {"attributes": PRODUCT_FIELDS, "sort_by": "id", "page": str(page)}
         )
+        if response.status_code == 404:
+            # An empty catalog, or a page past its end.
+            return ProductPage(products=(), next_page=None, total=None)
         data = self._json(response)
         if not isinstance(data, list):
             unexpected("items", f"a list, not {type(data).__name__}")

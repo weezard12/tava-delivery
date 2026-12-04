@@ -144,7 +144,12 @@ def create_app(
             return answer({"error": "Bad request"}, 400, headers=headers)
         if page < 1:
             return answer({"error": "Bad request"}, 400, headers=headers)
-        found = store.orders(query.get("status_option_title"), created_min, page)
+        found = store.orders(
+            query.get("status_option_title"), created_min, page, query.get("payment_status")
+        )
+        if not found.orders:
+            # As Konimbo documents: a listing with nothing in it is "No results found".
+            return answer({"error": "No results found"}, 404, headers=headers)
         if found.has_next:
             following = request.url.remove_query_params("token").include_query_params(page=page + 1)
             headers["X-Pagination-Links"] = f'<{following}>; rel="next"'
@@ -218,6 +223,8 @@ def create_app(
         if page < 1:
             return answer({"error": "Bad request"}, 400, headers=headers)
         items, has_next, total = store.items(page)
+        if not items:
+            return answer({"error": "No results found"}, 404, headers=headers)
         headers["X-Pagination-Total"] = str(total)
         if has_next:
             following = request.url.remove_query_params("token").include_query_params(page=page + 1)

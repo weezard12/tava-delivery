@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import Settings
 from teva_delivery.core.logging import configure_logging, request_id
+from teva_delivery.domain.enums import Category
 from teva_delivery.providers.cargo import CargoClient
 from teva_delivery.providers.factory import (
     build_providers,
@@ -95,6 +96,10 @@ def test_status_names_must_not_overlap() -> None:
             {**base.model_dump(), "status_urgent": base.status_regular[0]}
         )
     with pytest.raises(ValidationError):
+        WarehouseConfig.model_validate(
+            {**base.model_dump(), "status_awaiting_pickup": base.status_self_pickup}
+        )
+    with pytest.raises(ValidationError):
         WarehouseConfig.model_validate({**base.model_dump(), "shipment_number_pattern": r"\d+"})
 
 
@@ -166,3 +171,33 @@ def test_json_logs_carry_the_request_id() -> None:
     assert entry["event"] == {"count": 1}
     assert logging.getLogger("httpx").level == logging.WARNING
     configure_logging("WARNING", "text")
+
+
+def test_stages_that_share_a_status_are_told_apart_by_their_shipping_texts() -> None:
+    base = WarehouseConfig.from_settings(settings()).model_dump()
+    # The office's stages: three of them share "הזמנה חדשה".
+    config = WarehouseConfig.model_validate(base)
+    assert config.stage_of("הזמנה חדשה", "נקודות איסוף BOX", "שולם") is Category.PICKUP_POINTS
+    assert config.stage_of("הזמנה חדשה", "שליח עד הבית", "שולם") is Category.REGULAR
+    assert config.stage_of("הזמנה חדשה", "שליח עד הבית", "נכשל") is None
+    assert config.stage_of("הזמנה חדשה", "איסוף עצמי בתיאום מראש בלבד", None) is (
+        Category.SELF_PICKUP
+    )
+    assert config.unmatched_shipping("הזמנה חדשה", "דואר רשום")
+    assert not config.unmatched_shipping("הזמנה חדשה", "שליח עד הבית")
+    assert not config.unmatched_shipping("בוטל", "דואר רשום")
+    # Two stages with the same text, or a stage that takes all before another: refused.
+    for clash in (
+        {"match_regular": "נקודות"},
+        {"match_regular": ""},
+        {"match_pickup_points": " "},
+    ):
+        with pytest.raises(ValidationError):
+            WarehouseConfig.model_validate({**base, **clash})
+    # The last of them may take whatever the others leave.
+    rest = WarehouseConfig.model_validate({**base, "match_self_pickup": ""})
+    assert rest.stage_of("הזמנה חדשה", "דואר רשום", None) is Category.SELF_PICKUP
+    # Without paid statuses payment is not checked, and nothing is filtered by it.
+    unchecked = WarehouseConfig.model_validate({**base, "paid_statuses": []})
+    assert unchecked.stage_of("הזמנה חדשה", "שליח עד הבית", "נכשל") is Category.REGULAR
+    assert all(listing.payment_status is None for listing in unchecked.listings)

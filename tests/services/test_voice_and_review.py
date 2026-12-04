@@ -227,7 +227,7 @@ def test_settings_change_at_runtime(services: Services) -> None:
 def test_status_names_are_learned_from_konimbo(services: Services, clock: ManualClock) -> None:
     services.sync.run()
     titles = {option.title for option in services.overview.settings().status_options}
-    assert {"הזמנה חדשה", "מיוחדים דחופים", "נקודות איסוף"} <= titles
+    assert {"הזמנה חדשה", "משלוחים דחופים/מיוחדים", "איחוד הזמנות"} <= titles
     settle(services, clock, rounds=1)
     assert services.overview.discover_statuses(ADMIN).status_options
     assert services.overview.info().konimbo.ready

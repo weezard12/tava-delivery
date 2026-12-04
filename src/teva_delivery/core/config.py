@@ -52,6 +52,7 @@ class ShippingRule(BaseModel):
 
 
 DEFAULT_SHIPPING_RULES = (
+    ShippingRule(category=Category.SELF_PICKUP, profile=ShippingProfile.NONE),
     ShippingRule(match="איסוף עצמי", profile=ShippingProfile.NONE),
     ShippingRule(category=Category.PICKUP_POINTS, profile=ShippingProfile.BOX),
     ShippingRule(profile=ShippingProfile.EXPRESS),
@@ -112,12 +113,19 @@ class Settings(BaseSettings):
     konimbo_mock_database: str = Field(default="delivery_mock", min_length=1, max_length=63)
     # No longer used (it pointed the only store at the mock); set, it stops the service.
     konimbo_url: str | None = None
+    # The packing stages, as the office filters orders in Konimbo's admin: each is a status,
+    # and the stages that share one ("הזמנה חדשה") are told apart by a piece of the shipping
+    # method's title (what the admin's search box finds). See docs/konimbo.md.
     konimbo_status_awaiting_inventory: str = "ממתין למלאי"
     konimbo_status_consolidation: str = "איחוד הזמנות"
-    konimbo_status_urgent: str = "מיוחדים דחופים"
-    konimbo_status_pickup_points: str = "נקודות איסוף"
-    # Statuses of new orders that are ready for the warehouse, comma separated.
+    konimbo_status_urgent: str = "משלוחים דחופים/מיוחדים"
+    konimbo_status_pickup_points: str = "הזמנה חדשה"
+    konimbo_match_pickup_points: str = "נקודות"
+    # Statuses of new orders to deliver by courier, comma separated.
     konimbo_status_regular: str = "הזמנה חדשה"
+    konimbo_match_regular: str = "שליח"
+    konimbo_status_self_pickup: str = "הזמנה חדשה"
+    konimbo_match_self_pickup: str = "איסוף עצמי בתיאום מראש בלבד"
     # Optional: set when packing starts, so the office sees that the warehouse has the order.
     konimbo_status_preparing: str = ""
     # The status whose change makes Konimbo's Cargo integration send the order to Cargo, and
@@ -130,11 +138,16 @@ class Settings(BaseSettings):
     # line to the order history. Warehouse notes are written as its comment.
     konimbo_note_title: str = "הערת מחסן"
     konimbo_status_username: str = Field(default="מחסן", min_length=1, max_length=60)
-    # Payment statuses that let an order be packed. Empty: payment is shown but not checked.
-    konimbo_paid_statuses: str = ""
+    # Payment statuses that count as paid, and the stages that take paid orders only (an
+    # unpaid order of such a stage is not imported, as the office's filter hides it). Empty
+    # paid statuses: payment is shown but not checked.
+    konimbo_paid_statuses: str = "שולם"
+    konimbo_paid_categories: str = "consolidation,pickup_points,regular"
     # Payment statuses that mean the payment failed. Such orders never enter the queue.
     konimbo_failed_payment_statuses: str = ""
-    import_days: int = Field(default=21, ge=1, le=120)
+    # Only orders created in the last days; 0 reads every order in the stages, however old, as
+    # the office's lists do.
+    import_days: int = Field(default=0, ge=0, le=3650)
     sync_interval_seconds: float = Field(default=120, ge=0, le=3600)
     # Requests per 10 minutes this service may spend. Konimbo allows 100 per token.
     konimbo_request_budget: int = Field(default=70, ge=5, le=100)
@@ -237,6 +250,13 @@ class Settings(BaseSettings):
             ZoneInfo(self.timezone)
         except ZoneInfoNotFoundError, ValueError:
             raise ValueError("TEVA_TIMEZONE must be an IANA time zone.") from None
+        unknown = set(split_list(self.konimbo_paid_categories)) - {item.value for item in Category}
+        if unknown:
+            raise ValueError(
+                "TEVA_KONIMBO_PAID_CATEGORIES takes stage names: "
+                + ", ".join(item.value for item in Category)
+                + "."
+            )
         if 0 < self.sync_interval_seconds < MIN_SYNC_INTERVAL:
             raise ValueError(
                 f"TEVA_SYNC_INTERVAL_SECONDS must be 0 or at least {MIN_SYNC_INTERVAL}."

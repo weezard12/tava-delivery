@@ -112,6 +112,7 @@ class Overview:
                 "urgent": config.status_urgent,
                 "pickup_points": config.status_pickup_points,
                 "regular": ", ".join(config.status_regular),
+                "self_pickup": config.status_self_pickup,
                 "preparing": config.status_preparing,
                 "transmit": config.status_transmit,
                 "awaiting_pickup": config.status_awaiting_pickup,
@@ -171,7 +172,7 @@ class Overview:
         context = self.context
         config = context.config()
         in_use = {
-            *config.category_by_status,
+            *config.category_statuses,
             config.status_preparing,
             config.status_transmit,
             config.status_awaiting_pickup,

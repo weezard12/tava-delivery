@@ -22,7 +22,7 @@ never logged and never shown on the screen.
 | Service | `MODE`, `DATA_DIR`, `TIMEZONE` (Asia/Jerusalem), `LOG_FORMAT` (`json` in deployments), `LOG_LEVEL` |
 | Database | `POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`, `_SSLMODE` |
 | Sign-in | `AUTH_URL` (the workspace auth service), `AUTH_SERVICE_KEY` (= `TEVA_AUTH_DELIVERY_KEY` there), `AUTH_COOKIE_NAME` |
-| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_SAFE_DATABASE` (safe mode's database), `KONIMBO_MOCK_URL`, `KONIMBO_MOCK_TOKEN` and `KONIMBO_MOCK_DATABASE` (the mock store), `KONIMBO_WRITES` (normal mode's writes when it runs alone), `KONIMBO_STATUS_*`, `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS`, `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES`, `STOCK_SYNC_MINUTES` |
+| Konimbo | `KONIMBO_TOKEN`, `KONIMBO_SAFE_DATABASE` (safe mode's database), `KONIMBO_MOCK_URL`, `KONIMBO_MOCK_TOKEN` and `KONIMBO_MOCK_DATABASE` (the mock store), `KONIMBO_WRITES` (normal mode's writes when it runs alone), `KONIMBO_STATUS_*`, `KONIMBO_MATCH_*` (the shipping texts of the stages that share a status), `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_PAID_CATEGORIES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS` (0, the default, reads every age), `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES`, `STOCK_SYNC_MINUTES` |
 | Cargo | `CARGO_TOKEN`, `CARGO_WRITES`, `CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `CARGO_FROM_*`, `SHIPMENT_SOURCE`, `SHIPMENT_NUMBER_PATTERN`, `SHIPPING_RULES` (JSON), `CARGO_STATUS_SYNC_MINUTES` |
 | Labels | `PRINTER_URL`, `PRINTER_TOKEN` (standalone teva-printer only), `LABEL_PRINTER_ID`, `PRINT_DIRECT`, `AUTO_PRINT`, `REQUIRE_LABEL_PRINT` |
 | Voice | `STT_URL`, `STT_TOKEN`, `STT_MIN_CONFIDENCE`, `VOICE_HANDS_FREE_CONFIDENCE`, `VOICE_DUPLICATE_SECONDS`, `VOICE_TRANSCRIPT_DAYS`, `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `AI_MODEL` |
@@ -98,8 +98,9 @@ Each step can be checked on the screen before the next one.
    Konimbo, Cargo and the printer are not connected.
 5. **Konimbo, safe mode.** Add `TEVA_KONIMBO_TOKEN` (`deploy/setup-konimbo-modes.sh` does it,
    below). The screens start in safe mode. On the
-   settings screen press *Learn the store's statuses* and choose the exact names of the
-   five categories, awaiting pickup, the warehouse note title (one that is not a store
+   settings screen press *Learn the store's statuses* and check the stages against the
+   office's lists in Konimbo's admin (`docs/konimbo.md`: status, shipping text, paid only),
+   awaiting pickup, the warehouse note title (one that is not a store
    status) and the transmit status. Check that the queue shows the right orders. Packing works;
    every Konimbo write is recorded as *test mode* in safe mode's database and never sent.
 6. **Cargo labels.** Add `TEVA_CARGO_TOKEN` and the customer codes. Set

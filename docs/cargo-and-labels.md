@@ -87,7 +87,8 @@ order first seen in the warehouse's own status is the office's), so they finish 
 
 `shipping_rules` map an order to a profile by its Konimbo shipping method and its category:
 
-- `none`: no courier (self pickup, `איסוף עצמי`). No shipment, no label.
+- `none`: no courier (the self pickup stage, or a shipping method with `איסוף עצמי`). No
+  shipment, no label.
 - `box`: a pickup point (`cargo_customer_code_box`).
 - `express`: home delivery (`cargo_customer_code_express`).
 

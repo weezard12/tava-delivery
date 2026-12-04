@@ -29,7 +29,11 @@ from ..domain.ports import (
 from ..services.warehouse_config import DEMO_PRINTER_ID, WarehouseConfig
 from .konimbo import parse_order, parse_product
 
-SELF_PICKUP = "איסוף עצמי"
+# Shipping methods as the store names them: the stages that share "הזמנה חדשה" are told apart by
+# them (pickup points by "נקודות", home courier by "שליח", self pickup by its whole title).
+SELF_PICKUP = "איסוף עצמי בתיאום מראש בלבד"
+HOME = "שליח עד הבית"
+BOX = "נקודות איסוף BOX"
 
 PRODUCTS: dict[str, tuple[str, str]] = {
     "1001": ("סרום שפע לשיער 50 מ״ל", "SRM-50"),
@@ -89,14 +93,14 @@ def catalog_items() -> list[dict[str, Any]]:
 ORDERS: tuple[tuple[Any, ...], ...] = (
     (
         30,
-        "מיוחדים דחופים",
+        "משלוחים דחופים/מיוחדים",
         "שולם",
         "דנה כהן",
         "050-1234567",
         "dana@example.com",
         "הרצל 12, תל אביב",
         "בבקשה לעטוף באריזת מתנה. להשאיר ליד הדלת",
-        "שליח עד הבית",
+        HOME,
         (("1001", 2), ("1002", 1)),
     ),
     (
@@ -108,7 +112,7 @@ ORDERS: tuple[tuple[Any, ...], ...] = (
         "yossi@example.com",
         "ז׳בוטינסקי 40, רמת גן",
         "",
-        "שליח עד הבית",
+        HOME,
         (("1003", 1), ("1004", 1), ("1007", 3)),
     ),
     (
@@ -120,19 +124,19 @@ ORDERS: tuple[tuple[Any, ...], ...] = (
         "michal@example.com",
         "העצמאות 5, חיפה",
         "בלי שקית ניילון בבקשה",
-        "שליח עד הבית",
+        HOME,
         (("1005", 1), ("1008", 2)),
     ),
     (
         20,
-        "נקודות איסוף",
+        "הזמנה חדשה",
         "שולם",
         "אורי שמש",
         "053-9998877",
         "ori@example.com",
         "הנביאים 3, ירושלים",
         "",
-        "נקודת איסוף BOX",
+        BOX,
         (("1006", 2), ("1010", 1)),
     ),
     (
@@ -157,7 +161,7 @@ ORDERS: tuple[tuple[Any, ...], ...] = (
         "noa@example.com",
         "הדקל 17, באר שבע",
         "",
-        "שליח עד הבית",
+        HOME,
         (("1002", 2), ("1003", 1)),
     ),
     (
@@ -169,7 +173,7 @@ ORDERS: tuple[tuple[Any, ...], ...] = (
         "noa@example.com",
         "הדקל 17, באר שבע",
         "",
-        "שליח עד הבית",
+        HOME,
         (("1002", 2), ("1003", 1)),
     ),
     (
@@ -181,7 +185,7 @@ ORDERS: tuple[tuple[Any, ...], ...] = (
         "amit@example.com",
         "הרימון 2, מודיעין",
         "לצרף את ההזמנה הקודמת של הלקוח",
-        "שליח עד הבית",
+        HOME,
         (("1001", 1), ("1005", 1), ("1004", 2)),
     ),
 )
@@ -278,15 +282,22 @@ class DemoStore:
         return 100
 
     def list_orders(
-        self, status: str | None, created_after: datetime, *, limit: int | None = None
+        self,
+        status: str | None,
+        created_after: datetime | None,
+        *,
+        payment_status: str | None = None,
+        limit: int | None = None,
+        reserve: int = 0,
     ) -> Iterator[StoreOrder]:
         with self._lock:
             orders = [parse_order(data) for data in self._orders.values()]
         found = [
             order
             for order in orders
-            if order.created_at >= created_after
+            if (created_after is None or order.created_at >= created_after)
             and (status is None or order.status_title == status)
+            and (payment_status is None or order.payment_status == payment_status)
         ]
         found.sort(key=lambda order: order.created_at)
         yield from found[:limit] if limit else found

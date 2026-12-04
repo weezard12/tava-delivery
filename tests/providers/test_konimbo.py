@@ -10,6 +10,7 @@ import pytest
 from teva_delivery.domain.enums import LineKind
 from teva_delivery.domain.errors import ProviderError
 from teva_delivery.providers.konimbo import (
+    MAX_PAGES,
     PRODUCT_FIELDS,
     KonimboClient,
     RequestBudget,
@@ -102,6 +103,67 @@ def test_list_orders_follows_the_pagination_header() -> None:
     assert params["status_option_title"] == "הזמנה חדשה"
     assert params["created_at_min"] == "2026-11-01T00:00:00Z"
     assert "credit_card_details" not in params["attributes"]
+
+
+def test_a_listing_konimbo_found_nothing_in_is_empty_not_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Konimbo documents 404 "No results found" for a listing with nothing in it: a stage with
+    # no orders must not stop the import of the stages after it.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": "No results found"})
+
+    konimbo = client(handler)
+    with caplog.at_level("WARNING", logger="teva_delivery.konimbo"):
+        assert list(konimbo.list_orders("איחוד הזמנות", None)) == []
+    assert caplog.records == []
+    empty = konimbo.list_products(1)
+    assert (empty.products, empty.next_page) == ((), None)
+    # One order that is not there is still an error.
+    with pytest.raises(ProviderError) as missing:
+        konimbo.get_order("5")
+    assert missing.value.code == "konimbo_order_not_found"
+
+
+def test_list_orders_filters_by_payment_and_reads_every_age() -> None:
+    seen: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        return httpx.Response(200, json=[order(1)])
+
+    list(client(handler).list_orders("איחוד הזמנות", None, payment_status="שולם"))
+    params = seen[0].params
+    assert (params["status_option_title"], params["payment_status"]) == ("איחוד הזמנות", "שולם")
+    # No date limit, as the office's lists have none.
+    assert "created_at_min" not in params
+
+
+def test_a_listing_stops_before_the_reserve_and_after_too_many_pages() -> None:
+    def endless(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        following = f'<https://api.konimbo.co.il/v1/orders?page={page + 1}>; rel="next"'
+        return httpx.Response(200, json=[order(page)], headers={"X-Pagination-Links": following})
+
+    # The writes keep their room: no page is asked for once only the reserve is left.
+    konimbo = client(endless, budget=10)
+    read: list[str] = []
+
+    def collect(**options: Any) -> None:
+        read.extend(found.id for found in konimbo.list_orders(None, None, **options))
+
+    with pytest.raises(ProviderError) as short:
+        collect(reserve=7)
+    assert short.value.code == "konimbo_rate_limited"
+    assert (read, konimbo.requests_left) == (["1", "2", "3"], 7)
+
+    # A listing longer than the import reads is cut short, never taken for the whole of it.
+    konimbo = client(endless, budget=100)
+    read.clear()
+    with pytest.raises(ProviderError) as long:
+        collect()
+    assert long.value.code == "konimbo_listing_too_long"
+    assert len(read) == MAX_PAGES
 
 
 def test_list_orders_stops_at_the_limit() -> None:

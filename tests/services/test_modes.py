@@ -132,7 +132,7 @@ def test_a_change_made_in_konimbo_afterwards_shows_again_in_safe_mode(
     order_id = finish(safe, clock).orders[0].id
     clock.advance(60)
     # The office moves the order in Konimbo itself, after the kept write.
-    urgent = "מיוחדים דחופים"
+    urgent = safe.context.config().status_urgent
     DemoStore.append_status(konimbo(safe), order_id, title=urgent, comment="", username="office")
     safe.sync.run()
     with safe.context.db.session() as session:

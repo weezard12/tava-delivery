@@ -24,7 +24,7 @@ from teva_delivery.mock_konimbo.store import (
     MockOptions,
     MockStore,
 )
-from teva_delivery.providers.demo import SELF_PICKUP, cargo_comment
+from teva_delivery.providers.demo import BOX, HOME, SELF_PICKUP, cargo_comment
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.providers.mock_admin import MockStoreAdmin
 
@@ -94,7 +94,7 @@ def test_new_orders_look_like_store_orders(store: MockStore, clock: ManualClock)
         )
         if order["status_option_title"] == "איחוד הזמנות":
             assert "לצרף את ההזמנה הקודמת" in order["note"]
-    assert {"הזמנה חדשה", "מיוחדים דחופים"} <= statuses
+    assert {"הזמנה חדשה", "משלוחים דחופים/מיוחדים"} <= statuses
     assert store.add(2, status="ממתין למלאי") == [
         str(FIRST_GENERATED + 30),
         str(FIRST_GENERATED + 31),
@@ -114,8 +114,9 @@ def test_orders_filter_by_status_and_time_and_come_in_pages(
     last_page = (len(everything) + 1) // 2
     assert not store.orders(None, None, last_page).has_next
     assert store.orders(None, None, last_page + 1).orders == []
-    urgent = store.orders("מיוחדים דחופים", None, 1).orders
-    assert urgent and all(order["status_option_title"] == "מיוחדים דחופים" for order in urgent)
+    title = "משלוחים דחופים/מיוחדים"
+    urgent = store.orders(title, None, 1).orders
+    assert urgent and all(order["status_option_title"] == title for order in urgent)
     assert store.orders(None, clock() + timedelta(minutes=1), 1).orders == []
 
 
@@ -209,8 +210,8 @@ def test_the_client_reads_every_page(tmp_path: Path, clock: ManualClock) -> None
     found = list(konimbo.list_orders(None, START - timedelta(days=30)))
     assert [order.id for order in found] == everything
     assert konimbo.requests_left == 90 - (len(everything) + 2) // 3
-    urgent = list(konimbo.list_orders("מיוחדים דחופים", START - timedelta(days=30)))
-    assert urgent and {order.status_title for order in urgent} == {"מיוחדים דחופים"}
+    urgent = list(konimbo.list_orders("משלוחים דחופים/מיוחדים", START - timedelta(days=30)))
+    assert urgent and {order.status_title for order in urgent} == {"משלוחים דחופים/מיוחדים"}
     assert list(konimbo.list_orders(None, START + timedelta(hours=1))) == []
 
 
@@ -427,8 +428,9 @@ def test_the_mock_catalog_pages_with_its_stock(tmp_path: Path, clock: ManualCloc
     assert api.get("/v1/items", params={"token": TOKEN, "page": "0"}).status_code == 400
     assert api.get("/v1/items", params={"token": TOKEN, "page": "x"}).status_code == 400
     assert api.get("/v1/items", params={"token": "wrong"}).status_code == 401
+    # Past the last page there is nothing: Konimbo's "No results found".
     answer = api.get("/v1/items", params={"token": TOKEN, "page": "9"})
-    assert answer.status_code == 200 and answer.json() == []
+    assert answer.status_code == 404
 
 
 # Starting over with orders made to measure.
@@ -463,21 +465,20 @@ def test_a_reset_makes_the_orders_asked_for(store: MockStore) -> None:
         delivery_notes=0,
         duplicates=2,
         seed=5,
-        statuses=MockStatuses(regular="חדשה"),
+        statuses=MockStatuses(regular="חדשה", self_pickup="חדשה", pickup_points="חדשה"),
     )
     numbers = store.reset_with(options)
     assert numbers[0] == str(FIRST_GENERATED) and len(numbers) == 13 + 2
     orders = store.summary()
     planned, again = orders[:13], orders[13:]
     assert Counter(order["status_option_title"] for order in planned) == {
-        "חדשה": 5,
-        "מיוחדים דחופים": 2,
-        "נקודות איסוף": 3,
+        "חדשה": 8,
+        "משלוחים דחופים/מיוחדים": 2,
         "איחוד הזמנות": 1,
         "ממתין למלאי": 2,
     }
     shipping = Counter(order["shipping"]["title"] for order in planned)
-    assert (shipping[SELF_PICKUP], shipping["נקודת איסוף BOX"]) == (1, 3)
+    assert (shipping[SELF_PICKUP], shipping[BOX], shipping[HOME]) == (1, 3, 9)
     for order in planned:
         assert 2 <= len(order["items"]) <= 3
         assert {item["quantity"] for item in order["items"]} == {1}

@@ -3,10 +3,17 @@
 The environment gives the defaults; an admin changes them on the settings screen and they are
 stored in the database, so a change takes effect without a deploy. Konimbo has no endpoint
 that lists its order statuses, so the screen offers the status names seen in recent orders.
+
+The packing stages are the office's lists in Konimbo's admin. Each is a status; the stages
+that share a status (pickup points, home courier and self pickup are all "הזמנה חדשה") are told
+apart by a piece of the shipping method's title, which is what the admin's search box finds,
+and some take paid orders only. Konimbo's API filters by status and payment status but has no
+search, so the shipping text is matched here.
 """
 
 import re
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
@@ -30,6 +37,46 @@ DEFAULT_SHIPMENT_PATTERN = (
 DEMO_TRANSMIT_STATUS = "הועבר ל-Cargo"
 DEMO_PRINTER_ID = "demo-label"
 
+# Settings saved before the stages were told apart by the shipping method. A value still at its
+# old default moves to the new one; a value an admin chose stays.
+STAGES_FIELD = "status_self_pickup"
+OLD_DEFAULTS: dict[str, object] = {
+    "status_urgent": "מיוחדים דחופים",
+    "status_pickup_points": "נקודות איסוף",
+    "paid_statuses": [],
+}
+MATCH_FIELDS = {
+    Category.PICKUP_POINTS: "match_pickup_points",
+    Category.REGULAR: "match_regular",
+    Category.SELF_PICKUP: "match_self_pickup",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Stage:
+    """One of the office's lists in Konimbo's admin: the orders in these statuses whose
+    shipping method's title holds ``match`` (any, when empty), paid ones only when
+    ``paid_only``."""
+
+    category: Category
+    statuses: tuple[str, ...]
+    match: str = ""
+    paid_only: bool = False
+
+    def takes(self, shipping_title: str | None) -> bool:
+        return not self.match or normalize(self.match) in normalize(shipping_title or "")
+
+
+@dataclass(frozen=True, slots=True)
+class Listing:
+    """One listing the import reads from Konimbo: the orders in a status, only those with a
+    payment status when set. ``own`` marks the warehouse's own statuses (packing started, sent
+    to Cargo), read only for the orders it is working on."""
+
+    status: str
+    payment_status: str | None = None
+    own: bool = False
+
 
 class WarehouseConfig(BaseModel):
     """Everything here is safe to show to any signed-in employee."""
@@ -39,6 +86,12 @@ class WarehouseConfig(BaseModel):
     status_urgent: str = Field(min_length=1, max_length=200)
     status_pickup_points: str = Field(min_length=1, max_length=200)
     status_regular: list[str] = Field(min_length=1, max_length=10)
+    status_self_pickup: str = Field(min_length=1, max_length=200)
+    # A piece of the shipping method's title that marks the stage among the orders of its
+    # status (Konimbo's admin search). Empty: every order of the status.
+    match_pickup_points: str = Field(default="", max_length=200)
+    match_regular: str = Field(default="", max_length=200)
+    match_self_pickup: str = Field(default="", max_length=200)
     # Optional: set when packing starts, so the office sees the warehouse has the order.
     status_preparing: str = Field(default="", max_length=200)
     # The status whose change makes Konimbo's Cargo integration send the order to Cargo. It
@@ -50,6 +103,8 @@ class WarehouseConfig(BaseModel):
     status_awaiting_pickup: str = Field(min_length=1, max_length=200)
     note_title: str = Field(min_length=1, max_length=200)
     paid_statuses: list[str] = Field(default_factory=list, max_length=20)
+    # The stages that take paid orders only: an unpaid order of such a stage is not imported.
+    paid_categories: list[Category] = Field(default_factory=list, max_length=len(Category))
     failed_payment_statuses: list[str] = Field(default_factory=list, max_length=20)
     # konimbo: Konimbo's integration creates the shipment; the service finds its number.
     # cargo: the service creates the shipment through Cargo's API itself.
@@ -62,10 +117,35 @@ class WarehouseConfig(BaseModel):
     require_label_print: bool = True
     label_printer_id: str = Field(default="", max_length=128)
 
-    @field_validator("status_regular", "paid_statuses", "failed_payment_statuses", mode="before")
+    @field_validator(
+        "status_regular",
+        "paid_statuses",
+        "paid_categories",
+        "failed_payment_statuses",
+        mode="before",
+    )
     @classmethod
     def split(cls, value: object) -> object:
         return list(split_list(value)) if isinstance(value, str) else value
+
+    @field_validator(
+        "status_awaiting_inventory",
+        "status_consolidation",
+        "status_urgent",
+        "status_pickup_points",
+        "status_self_pickup",
+        "match_pickup_points",
+        "match_regular",
+        "match_self_pickup",
+    )
+    @classmethod
+    def trimmed(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("status_regular", "paid_categories")
+    @classmethod
+    def unique(cls, value: list[Any]) -> list[Any]:
+        return list(dict.fromkeys(_trim(item) for item in value))
 
     @field_validator("shipment_number_pattern")
     @classmethod
@@ -80,16 +160,12 @@ class WarehouseConfig(BaseModel):
 
     @model_validator(mode="after")
     def distinct(self) -> WarehouseConfig:
-        names = [
-            self.status_awaiting_inventory,
-            self.status_consolidation,
-            self.status_urgent,
-            self.status_pickup_points,
-            *self.status_regular,
-            self.status_awaiting_pickup,
-        ]
-        names = [name.strip() for name in names]
-        if any(not name for name in names) or len(set(names)) != len(names):
+        categories = self.category_statuses
+        if any(not name for name in categories):
+            raise ValueError("Each stage needs its Konimbo status.")
+        self._stages_apart()
+        names = [*categories, self.status_awaiting_pickup.strip()]
+        if not names[-1] or names[-1] in categories:
             raise ValueError("Each Konimbo status may be used for one purpose only.")
         if self.note_title.strip() in {*names, self.status_preparing, self.status_transmit}:
             raise ValueError(
@@ -103,9 +179,26 @@ class WarehouseConfig(BaseModel):
             )
         if self.status_preparing and self.status_preparing in names:
             raise ValueError("The packing started status must not be one of the categories.")
-        if self.status_transmit and self.status_transmit in names[:-1]:
+        if self.status_transmit and self.status_transmit in categories:
             raise ValueError("The status that sends to Cargo must not be one of the categories.")
         return self
+
+    def _stages_apart(self) -> None:
+        """Stages that share a status are told apart by their shipping texts: each different,
+        and only the last of them may take every order of the status (no text)."""
+        sharing: dict[str, list[Stage]] = {}
+        for stage in self.stages:
+            for status in stage.statuses:
+                sharing.setdefault(status, []).append(stage)
+        for stages in sharing.values():
+            if len(stages) < 2:
+                continue
+            texts = [normalize(stage.match) for stage in stages]
+            if "" in texts[:-1] or len(set(texts)) != len(texts):
+                raise ValueError(
+                    "Each Konimbo status may be used for one purpose only, unless the stages "
+                    "that share it are told apart by different shipping method texts."
+                )
 
     @classmethod
     def from_settings(cls, settings: Settings) -> WarehouseConfig:
@@ -116,6 +209,10 @@ class WarehouseConfig(BaseModel):
             status_urgent=settings.konimbo_status_urgent,
             status_pickup_points=settings.konimbo_status_pickup_points,
             status_regular=list(split_list(settings.konimbo_status_regular)),
+            status_self_pickup=settings.konimbo_status_self_pickup,
+            match_pickup_points=settings.konimbo_match_pickup_points,
+            match_regular=settings.konimbo_match_regular,
+            match_self_pickup=settings.konimbo_match_self_pickup,
             status_preparing=settings.konimbo_status_preparing,
             status_transmit=settings.konimbo_status_transmit
             or (DEMO_TRANSMIT_STATUS if demo else ""),
@@ -123,6 +220,9 @@ class WarehouseConfig(BaseModel):
             status_awaiting_pickup=settings.konimbo_status_awaiting_pickup,
             note_title=settings.konimbo_note_title,
             paid_statuses=list(split_list(settings.konimbo_paid_statuses)),
+            paid_categories=[
+                Category(item) for item in split_list(settings.konimbo_paid_categories)
+            ],
             failed_payment_statuses=list(split_list(settings.konimbo_failed_payment_statuses)),
             shipment_source=settings.shipment_source,
             shipment_number_pattern=settings.shipment_number_pattern,
@@ -135,15 +235,64 @@ class WarehouseConfig(BaseModel):
     # Derived lookups.
 
     @property
-    def category_by_status(self) -> dict[str, Category]:
-        mapping = {
-            self.status_awaiting_inventory: Category.AWAITING_INVENTORY,
-            self.status_consolidation: Category.CONSOLIDATION,
-            self.status_urgent: Category.URGENT,
-            self.status_pickup_points: Category.PICKUP_POINTS,
-        }
-        mapping.update(dict.fromkeys(self.status_regular, Category.REGULAR))
-        return mapping
+    def stages(self) -> tuple[Stage, ...]:
+        """The office's lists in Konimbo's admin, in the order the office works through them."""
+        paid = set(self.paid_categories) if self.paid_statuses else set()
+
+        def stage(category: Category, statuses: list[str], match: str = "") -> Stage:
+            return Stage(category, tuple(statuses), match, category in paid)
+
+        return (
+            stage(Category.AWAITING_INVENTORY, [self.status_awaiting_inventory]),
+            stage(Category.CONSOLIDATION, [self.status_consolidation]),
+            stage(Category.URGENT, [self.status_urgent]),
+            stage(Category.PICKUP_POINTS, [self.status_pickup_points], self.match_pickup_points),
+            stage(Category.REGULAR, self.status_regular, self.match_regular),
+            stage(Category.SELF_PICKUP, [self.status_self_pickup], self.match_self_pickup),
+        )
+
+    @property
+    def category_statuses(self) -> tuple[str, ...]:
+        """Every status a stage reads, once each, in the stages' order."""
+        return tuple(dict.fromkeys(status for stage in self.stages for status in stage.statuses))
+
+    def stage_of(
+        self, status: str | None, shipping_title: str | None, payment_status: str | None
+    ) -> Category | None:
+        """The stage an order is in, as the office's lists would show it: the first stage of
+        its status whose shipping text its shipping method holds and, for a stage of paid
+        orders only, with a paid status. ``None``: in none of them."""
+        for stage in self.stages:
+            if status not in stage.statuses or not stage.takes(shipping_title):
+                continue
+            if stage.paid_only and (payment_status or "") not in self.paid_statuses:
+                continue
+            return stage.category
+        return None
+
+    def unmatched_shipping(self, status: str | None, shipping_title: str | None) -> bool:
+        """In a stage's status, but no stage of that status takes its shipping method: an order
+        none of the office's lists shows (a shipping method the texts do not name)."""
+        stages = [stage for stage in self.stages if status in stage.statuses]
+        return bool(stages) and not any(stage.takes(shipping_title) for stage in stages)
+
+    @property
+    def listings(self) -> tuple[Listing, ...]:
+        """What the import reads: each stage status once (only its paid orders when every stage
+        of the status takes paid orders only), then the warehouse's own statuses."""
+        result: list[Listing] = []
+        for status in self.category_statuses:
+            stages = [stage for stage in self.stages if status in stage.statuses]
+            if all(stage.paid_only for stage in stages):
+                result.extend(Listing(status, paid) for paid in self.paid_statuses)
+            else:
+                result.append(Listing(status))
+        read = set(self.category_statuses)
+        for extra in (self.status_preparing, self.status_transmit):
+            if extra and extra not in read and extra != self.status_awaiting_pickup:
+                read.add(extra)
+                result.append(Listing(extra, own=True))
+        return tuple(result)
 
     @property
     def transmits_at_pickup(self) -> bool:
@@ -165,15 +314,6 @@ class WarehouseConfig(BaseModel):
             for status in (self.status_preparing, self.status_transmit)
             if status and status != self.status_awaiting_pickup
         )
-
-    @property
-    def tracked_statuses(self) -> tuple[str, ...]:
-        """The statuses the import reads: the categories plus the warehouse's own ones."""
-        statuses = list(self.category_by_status)
-        for extra in (self.status_preparing, self.status_transmit):
-            if extra and extra not in statuses and extra != self.status_awaiting_pickup:
-                statuses.append(extra)
-        return tuple(statuses)
 
     def shipment_numbers(self, text: str) -> list[str]:
         return [match.group(1) for match in re.finditer(self.shipment_number_pattern, text)]
@@ -206,7 +346,7 @@ class RuntimeConfig:
         with self.db.session() as session:
             row = session.get(RuntimeSetting, SETTINGS_KEY)
             stored = dict(row.value) if row is not None else {}
-        merged = {**self.defaults.model_dump(), **stored}
+        merged = {**self.defaults.model_dump(), **upgraded(stored, self.defaults)}
         try:
             config = WarehouseConfig.model_validate(merged)
         except ValidationError:
@@ -244,6 +384,39 @@ class RuntimeConfig:
                 select(RuntimeSetting).where(RuntimeSetting.key == SETTINGS_KEY)
             ).one_or_none()
             return (row.updated_at, row.updated_by) if row is not None else None
+
+
+def upgraded(stored: dict[str, Any], defaults: WarehouseConfig) -> dict[str, Any]:
+    """Settings saved before the stages were told apart by the shipping method, brought up to
+    date: a value still at its old default takes the new one, and a stage whose status no other
+    stage shares keeps taking every order of it (no shipping text), as it did."""
+    if not stored or STAGES_FIELD in stored:
+        return stored
+    result = dict(stored)
+    for key, old in OLD_DEFAULTS.items():
+        if result.get(key) == old:
+            result[key] = getattr(defaults, key)
+    merged = {**defaults.model_dump(), **result}
+    statuses: dict[Category, list[str]] = {
+        Category.AWAITING_INVENTORY: [merged["status_awaiting_inventory"]],
+        Category.CONSOLIDATION: [merged["status_consolidation"]],
+        Category.URGENT: [merged["status_urgent"]],
+        Category.PICKUP_POINTS: [merged["status_pickup_points"]],
+        Category.REGULAR: list(merged["status_regular"]),
+        Category.SELF_PICKUP: [merged["status_self_pickup"]],
+    }
+    for category, field in MATCH_FIELDS.items():
+        others = {
+            status for other, names in statuses.items() if other is not category for status in names
+        }
+        if not others.intersection(statuses[category]):
+            result[field] = ""
+    return result
+
+
+def _trim(item: Any) -> Any:
+    # A stage (a string enum) stays itself.
+    return item if isinstance(item, Category) or not isinstance(item, str) else item.strip()
 
 
 def _message(error: Any) -> str:

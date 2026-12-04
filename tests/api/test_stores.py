@@ -13,11 +13,12 @@ from sqlalchemy import select
 
 from teva_delivery.app import create_app, services_of, stores_of
 from teva_delivery.core.clock import ManualClock
-from teva_delivery.domain.enums import JobState
+from teva_delivery.domain.enums import JobKind, JobState
 from teva_delivery.mock_konimbo.app import create_app as create_mock_app
 from teva_delivery.mock_konimbo.store import MockStore
 from teva_delivery.persistence.database import Database
 from teva_delivery.persistence.models import AuditEvent, Job, RuntimeSetting
+from teva_delivery.providers.demo import HOME
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.providers.mock_admin import MockStoreAdmin
 from teva_delivery.services.context import Providers
@@ -455,7 +456,7 @@ def test_in_safe_mode_nothing_but_a_read_ever_reaches_konimbo(
     shown = {**headers(), "X-Teva-Store": "safe"}
     admin = {**headers(ADMIN_TOKEN), "X-Teva-Store": "safe"}
     # Two more real orders, imported from the office.
-    setup.konimbo.add(2, status="הזמנה חדשה", seed=11)
+    setup.konimbo.add(2, status="הזמנה חדשה", shipping=HOME, seed=11)
     assert client.post("/api/v1/sync/run", headers=admin).status_code == 200
 
     # A whole order: claimed, packed and completed (awaiting pickup in Konimbo).
@@ -505,7 +506,9 @@ def test_in_safe_mode_nothing_but_a_read_ever_reaches_konimbo(
     assert decided.status_code == 200, decided.text
     assert client.post("/api/v1/settings/discover-statuses", headers=admin).status_code == 200
     with stores.safe.context.db.session(write=True) as session:
-        job = session.scalars(select(Job).order_by(Job.id)).first()
+        job = session.scalars(
+            select(Job).where(Job.kind == JobKind.KONIMBO_STATUS).order_by(Job.id)
+        ).first()
         assert job is not None
         # As if it had been recorded to be sent: safe mode still never sends it.
         job.state, job.dry_run, failed = JobState.FAILED, False, job.id
@@ -519,7 +522,9 @@ def test_in_safe_mode_nothing_but_a_read_ever_reaches_konimbo(
     assert not_reads(setup) == []
     with stores.safe.context.db.session() as session:
         safe_jobs = session.scalars(select(Job)).all()
-        assert all(job.dry_run for job in safe_jobs)
+        # Every write was kept; looking for the shipment number is a read.
+        writes = [job for job in safe_jobs if job.kind != JobKind.KONIMBO_FIND_SHIPMENT]
+        assert writes and all(job.dry_run for job in writes)
         purposes = {job.payload.get("purpose") for job in safe_jobs}
         assert {"awaiting_pickup", "inventory", "note"} <= purposes, purposes
     # Normal mode, which shares the key, did nothing at all meanwhile.
