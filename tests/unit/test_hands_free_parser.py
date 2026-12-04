@@ -233,6 +233,19 @@ def test_a_note_needs_a_verb() -> None:
     assert commands("ביצעתי את ההערה") == [(Action.CONFIRM_ORDER_NOTE, None)]
 
 
+@pytest.mark.parametrize("transcript", ["ביצעתי", "בוצע", "עשיתי", "בוצעה הוראת האריזה"])
+def test_spoken_confirmation_aliases_confirm_the_open_note(transcript: str) -> None:
+    assert commands(transcript) == [(Action.CONFIRM_ORDER_NOTE, None)]
+    assert not commands(transcript, OrderContext(lines=LINES, notes=()))
+
+
+@pytest.mark.parametrize(
+    "transcript", ["לא ביצעתי", "ביצעתי?", "אל תבצע את ההוראה", "ביצעתי את ההזמנה"]
+)
+def test_hands_free_confirmation_leaves_the_packing_note_open(transcript: str) -> None:
+    assert not commands(transcript)
+
+
 def test_taking_a_confirmation_back_needs_a_clear_word() -> None:
     assert commands("תבטל את סבון זית") == [(Action.UNDO_PRODUCT_CONFIRMATION, 2)]
     assert commands("תבטל את האחרון") == [(Action.UNDO_PRODUCT_CONFIRMATION, None)]

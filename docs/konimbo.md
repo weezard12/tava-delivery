@@ -13,7 +13,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
 | `GET /items/{id}?attributes=id,title,images` | A product picture for packing, a few per sync. |
-| `GET /items?attributes=id,title,code,quantity,inventory,visible&sort_by=id&page=…` | The stock screen: the catalog and its stock, 20 products a page, a few pages at a time. |
+| `GET /items?attributes=id,title,code,quantity,inventory,visible,images&sort_by=id&page=…` | The catalog, stock and product picture URLs, 20 products a page. |
 
 The token travels as the `token` query parameter, as Konimbo documents, so httpx's own request
 log is turned off and the service never logs URLs. `attributes` always names the fields the
@@ -147,11 +147,13 @@ store, in any mode, and packing never changes the stock.
 
 ## Product pictures
 
-The import reads picture URLs from Konimbo and downloads raster images from the shop or Konimbo's
-image hosts over HTTPS. Set `TEVA_PRODUCT_IMAGE_HOSTS` to a JSON list of hostnames if the catalog
-uses another image host. The image bytes are stored in the active mode's database and served
-through the signed-in warehouse API. Missing images are retried after a day. An upgrade revisits
-old entries that cached a link or recorded no picture.
+The order and stock imports discover picture URLs from Konimbo. The image cache gives priority
+to orders being packed, tries alternate catalog images when a download fails, and uses the
+deployment's proxy and certificate settings for public HTTPS downloads. Set
+`TEVA_PRODUCT_IMAGE_HOSTS` to a JSON list of hostnames if the catalog uses another image host.
+The image bytes are stored in the active mode's database and served through the signed-in
+warehouse API. Missing images are retried after a day. The image cache log reports how many
+products it checked and cached.
 
 ## Rate budget
 
@@ -163,9 +165,9 @@ are left, so the writes keep their room, and the worker starts an import only wh
 has room for as many requests as the last one took (the import's card shows them,
 `requests`); a listing longer than 50 pages is cut short and the import is `partial`
 (`konimbo_listing_too_long`). Konimbo's support can raise the page size for a token, which
-divides these requests. Product pictures are fetched only while at least 10
-requests are left, and the catalog for the stock screen only while more than 20 are. The
-import status on the screen shows the requests left.
+divides these requests. Product detail lookups run while at least 10 requests are left, and
+the stock catalog while more than 20 are. Downloading an image from a known URL uses no
+Konimbo API request. The import status on the screen shows the requests left.
 
 ## The three modes
 

@@ -227,12 +227,22 @@ def test_products_the_stock_screen_read_still_get_their_pictures(
 
     def picture(item_id: str) -> ProductInfo:
         looked_up.append(item_id)
-        return ProductInfo(item_id=item_id, title=None, image_url=f"https://img.test/{item_id}.jpg")
+        return ProductInfo(
+            item_id=item_id,
+            title=None,
+            image_url=f"https://img.test/old/{item_id}.jpg",
+            alternate_images=(f"http://img.test/{item_id}.jpg",),
+        )
 
     def serve_image(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert "token" not in request.url.params and "authorization" not in request.headers
+        assert request.url.scheme == "https" and request.url.host == "img.test"
         downloads.append(request.url.path)
+        if request.url.path.startswith("/old/"):
+            return httpx.Response(302, headers={"Location": "https://unknown.test/photo.jpg"})
+        if not request.url.path.startswith("/thumb/"):
+            return httpx.Response(301, headers={"Location": f"/thumb{request.url.path}"})
         return httpx.Response(200, content=jpeg)
 
     def download_test_image(client: httpx.Client, source: str, hosts: set[str]) -> object:
@@ -251,4 +261,4 @@ def test_products_the_stock_screen_read_still_get_their_pictures(
     assert opened is not None and all(line.image_url for line in opened.lines)
     assert services.presenter.product_image("demo", "1003").content == jpeg
     services.sync.run()
-    assert looked_up.count("1003") == downloads.count("/1003.jpg") == 1
+    assert looked_up.count("1003") == downloads.count("/thumb/1003.jpg") == 1

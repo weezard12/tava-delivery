@@ -21,7 +21,10 @@ def _words(*values: str) -> frozenset[str]:
     return frozenset(normalize(value) for value in values)
 
 
-CONFIRM_VERBS = _words(
+NOTE_DONE_WORDS = _words(
+    "ביצעתי", "ביצענו", "בוצע", "בוצעה", "עשיתי", "עשינו", "טיפלתי", "טופל", "אישרתי", "סימנתי"
+)
+CONFIRM_VERBS = NOTE_DONE_WORDS | _words(
     "שמתי",
     "שמנו",
     "שמת",
@@ -32,7 +35,6 @@ CONFIRM_VERBS = _words(
     "הוספתי",
     "הוספנו",
     "לקחתי",
-    "סימנתי",
     "צירפתי",
     "צרפתי",
     "צירפנו",
@@ -50,9 +52,6 @@ CONFIRM_VERBS = _words(
     "יש",
     "הנה",
     "בפנים",
-    "ביצעתי",
-    "עשיתי",
-    "טיפלתי",
 )
 NOTE_HINTS = _words(
     "הערה",
@@ -86,8 +85,24 @@ MISSING_WORDS = _words(
 QUESTION_WORDS = _words("מה", "מהו", "מהי", "מהן", "מהם", "איזה", "אילו", "כמה", "האם")
 REMAINING_WORDS = _words("חסר", "חסרים", "חסרות", "נשאר", "נשארו", "נשארה", "עוד", "נותר", "נותרו")
 NOTES_WORDS = _words(
-    "הערות", "ההערות", "הערה", "ההערה", "בהערה", "בהערות", "הוראות", "ההוראות", "בקשות", "הבקשות"
+    "הערות",
+    "ההערות",
+    "הערה",
+    "ההערה",
+    "בהערה",
+    "בהערות",
+    "הוראות",
+    "ההוראות",
+    "הוראה",
+    "ההוראה",
+    "הוראת",
+    "בקשה",
+    "הבקשה",
+    "בקשות",
+    "הבקשות",
 )
+NOTE_LABEL_WORDS = NOTES_WORDS | _words("אריזה", "האריזה")
+NOTE_NEGATIONS = _words("לא", "בלי", "אל")
 READ_VERBS = _words("תקריא", "תקריאי", "תקרא", "תקראי", "הקרא", "קרא", "תגיד", "תגידי", "תספר")
 UNDO_WORDS = _words(
     "תבטל",
@@ -276,6 +291,26 @@ def content_words(words: Sequence[str]) -> list[str]:
     return [word for word in words if word not in COMMAND_WORDS]
 
 
+def confirm_note(words: Sequence[str], context: OrderContext) -> Command | None:
+    """Recognize the spoken equivalent of the packing note's confirmation button."""
+    if has_any(words, NOTE_NEGATIONS):
+        return None
+    verbs = CONFIRM_VERBS | COMPLETE_WORDS
+    content = significant([word for word in words if word not in verbs])
+    named_note = has_any(content, NOTES_WORDS) and set(content) <= NOTE_LABEL_WORDS
+    if not (
+        (named_note and has_any(words, verbs))
+        or (
+            context.notes
+            and has_any(words, NOTE_DONE_WORDS)
+            and set(significant(list(words))) <= NOTE_DONE_WORDS
+        )
+    ):
+        return None
+    candidates = tuple(note.id for note in context.notes) if len(context.notes) > 1 else ()
+    return Command(Action.CONFIRM_ORDER_NOTE, candidates=candidates, words=" ".join(words))
+
+
 def resolve_mention(
     mention: Mention, action: Action, kind: Literal["line", "note"] | None = None
 ) -> Command:
@@ -337,9 +372,12 @@ def answer_clarification(words: list[str], context: OrderContext) -> ParseResult
         return None
     if len(words) <= 3 and has_any(words, CANCEL_WORDS) and not has_any(words, CONFIRM_VERBS):
         return ParseResult(clarification_cancelled=True)
-    choices = [
-        target for target in (*context.lines, *context.notes) if target.id in pending.candidate_ids
-    ]
+    targets = (
+        context.notes
+        if pending.action is Action.CONFIRM_ORDER_NOTE
+        else (*context.lines, *context.notes)
+    )
+    choices = [target for target in targets if target.id in pending.candidate_ids]
     choices.sort(key=lambda target: pending.candidate_ids.index(target.id))
     if len(words) <= 3:
         for word in words:
@@ -389,6 +427,11 @@ def parse(transcript: str, context: OrderContext) -> ParseResult:
     words = tokens(transcript)
     if not words:
         return ParseResult(ignored="empty")
+    if has_any(words, NOTE_NEGATIONS) and (
+        has_any(words, NOTE_DONE_WORDS)
+        or (has_any(words, NOTES_WORDS) and has_any(words, COMPLETE_WORDS))
+    ):
+        return ParseResult(ignored="unrelated")
 
     answered = answer_clarification(words, context)
     if answered is not None:
@@ -404,6 +447,8 @@ def parse(transcript: str, context: OrderContext) -> ParseResult:
         return ParseResult(commands=(Command(Action.READ_ORDER_NOTES, words=transcript),))
     if question and has_any(words, REMAINING_WORDS):
         return ParseResult(commands=(Command(Action.GET_REMAINING_PRODUCTS, words=transcript),))
+    if not question and (note := confirm_note(words, context)):
+        return ParseResult(commands=(note,))
 
     if (has_any(words, PRINT_VERBS) and (has_any(words, LABEL_WORDS) or len(words) <= 2)) or (
         len(words) == 1 and has_any(words, LABEL_WORDS)
@@ -474,13 +519,6 @@ def parse(transcript: str, context: OrderContext) -> ParseResult:
             )
         return ParseResult(commands=tuple(commands))
 
-    if (
-        verb
-        and has_any(words, NOTES_WORDS)
-        and not [word for word in significant(content) if word not in NOTES_WORDS]
-    ):
-        # "ביצעתי את ההערה": the only open packing note, if there is exactly one.
-        return ParseResult(commands=(Command(Action.CONFIRM_ORDER_NOTE, words=transcript),))
     if verb and content:
         return ParseResult(
             commands=(Command(Action.CONFIRM_PRODUCT, unknown=" ".join(content), words=transcript),)
@@ -509,6 +547,7 @@ class HelpText:
             "שמתי שתי משחות",
             "מה עוד חסר?",
             "מה ההערות?",
+            "ביצעתי",
             "חסר לנו סבון",
             "תבטל את המוצר האחרון",
             "תדפיס מדבקה",

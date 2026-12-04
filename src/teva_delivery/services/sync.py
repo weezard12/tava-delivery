@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..domain.duplicates import OrderFacts, address_key, email_key, find_groups, phone_key
@@ -82,6 +82,7 @@ STATUS_DISCOVERY_ORDERS = 100
 # more are left, and the worker starts it only when its last run would still leave them.
 IMPORT_RESERVE = 15
 IMAGE_RETRY = timedelta(days=1)
+IMAGE_CANDIDATES_PER_ITEM = 4
 # Open orders the listings did not show, read one by one before they leave, per import.
 VERIFY_LIMIT = 10
 COUNTS = (
@@ -825,34 +826,64 @@ class Sync:
             known = select(Product.item_id).where(
                 or_(Product.image_type.is_not(None), Product.fetched_at > retry_before)
             )
-            wanted = session.scalars(
-                select(Line.item_id)
+            packing_first = case((Fulfillment.state == FulfillmentState.PACKING, 0), else_=1)
+            wanted = session.execute(
+                select(Line.item_id, Product.image_url)
                 .join(Fulfillment, Fulfillment.id == Line.fulfillment_id)
+                .outerjoin(Product, Product.item_id == Line.item_id)
                 .where(
                     Line.item_id.is_not(None),
                     Line.item_id.not_in(known),
                     Line.removed.is_(False),
                     Fulfillment.state.in_(list(OPEN)),
                 )
-                .distinct()
-                .order_by(Line.item_id)
+                .group_by(Line.item_id, Product.image_url)
+                .order_by(func.min(packing_first), func.min(Fulfillment.queued_at), Line.item_id)
                 .limit(limit)
             ).all()
         if not wanted:
             return
         extra_hosts = {host.strip().lower() for host in context.settings.product_image_hosts}
-        with httpx.Client(timeout=5, trust_env=False) as media:
-            for item_id in wanted:
-                if store.requests_left < 10:
-                    break
-                if item_id is None or not (item_id.isascii() and item_id.isdigit()):
+        saved: set[str] = set()
+        checked = 0
+        api_available = True
+        # Public media uses the deployment's proxy and TLS settings, without the API token.
+        with httpx.Client(timeout=5) as media:
+            for item_id, cached_url in wanted:
+                if (
+                    item_id is None
+                    or len(item_id) > 20
+                    or not item_id.isascii()
+                    or not item_id.isdigit()
+                ):
                     continue
-                try:
-                    product = store.get_product(item_id)
-                except ProviderError:
-                    break
-                source = product.image_url if product else None
-                picture = download(media, source, extra_hosts) if source else None
+                source = cached_url
+                picture = download(media, cached_url, extra_hosts) if cached_url else None
+                product = None
+                if picture is None and api_available and store.requests_left >= 10:
+                    try:
+                        product = store.get_product(item_id)
+                    except ProviderError as error:
+                        if error.retryable or error.code == "konimbo_unauthorized":
+                            logger.warning(
+                                "Konimbo product detail is unavailable",
+                                extra={"event": {"code": error.code}},
+                            )
+                            api_available = False
+                            continue
+                    if product is not None:
+                        source = product.image_url or cached_url
+                        candidates = (product.image_url, *product.alternate_images)
+                        for url in candidates[:IMAGE_CANDIDATES_PER_ITEM]:
+                            if url and url != cached_url:
+                                picture = download(media, url, extra_hosts)
+                                if picture is not None:
+                                    source = url
+                                    break
+                elif picture is None and not cached_url:
+                    # A lookup postponed for the API budget is not a negative result.
+                    continue
+                checked += 1
                 with context.db.session(write=True) as session:
                     row = session.get(Product, item_id, with_for_update=True)
                     if row is None:
@@ -865,7 +896,24 @@ class Sync:
                     row.image_type = picture.media_type if picture else None
                     row.image_data = picture.content if picture else None
                     row.fetched_at = context.now()
-                    row.found = product is not None
+                    row.found = product is not None or source is not None
+                if picture is not None:
+                    saved.add(item_id)
+        if checked:
+            logger.info(
+                "Konimbo product picture cache updated",
+                extra={"event": {"checked": checked, "cached": len(saved)}},
+            )
+        if saved:
+            with context.db.session() as session:
+                packing = session.execute(
+                    select(Fulfillment.id, Fulfillment.version)
+                    .join(Line, Line.fulfillment_id == Fulfillment.id)
+                    .where(Fulfillment.state == FulfillmentState.PACKING, Line.item_id.in_(saved))
+                    .distinct()
+                ).all()
+            for fulfillment_id, version in packing:
+                context.events.fulfillment_changed(fulfillment_id, version)
 
 
 def _aware(moment: datetime) -> datetime:

@@ -235,7 +235,11 @@ class Voice:
                 )
                 for line in lines
             )
-            notes = [note for note in fulfillment.notes if note.kind == NoteKind.PACKING]
+            notes = [
+                note
+                for note in fulfillment.notes
+                if note.kind == NoteKind.PACKING and note.confirmed_at is None
+            ]
             note_targets = tuple(Target.for_note(note.id, note.text, note.text) for note in notes)
             clarification = None
             pending = fulfillment.clarification
@@ -417,7 +421,11 @@ class Voice:
             return "לא הבנתי למה התכוונת."
         with self.context.db.session(write=True) as session:
             fulfillment = get_fulfillment(session, fulfillment_id, lock=True)
-            names = {line.id: line.title for line in fulfillment.lines}
+            names = (
+                {}
+                if command.action is Action.CONFIRM_ORDER_NOTE
+                else {line.id: line.title for line in fulfillment.lines}
+            )
             names.update({note.id: note.text for note in fulfillment.notes})
             options = [names[item] for item in command.candidates if item in names][:4]
             question = "למה התכוונת: " + " או ".join(options) + "?"

@@ -187,6 +187,9 @@ class Stock:
                 for variant in found.variants
             ] or None
             row.visible = found.visible
+            if found.image_url and row.image_type is None and row.image_url != found.image_url:
+                row.image_url = found.image_url
+                row.fetched_at = None
             row.listed = True
             row.stock_read_at = now
         session.flush()
