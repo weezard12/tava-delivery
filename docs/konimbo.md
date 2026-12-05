@@ -78,10 +78,10 @@ store knows changes the order's state; any other title only adds a line to its h
 
 ## Packing history
 
-The admin's packing history (`/warehouse/history`) reads the warehouse's saved packages and
-Konimbo write jobs, including queued and simulated work and attempts whose result is unknown.
-The mode picker on this page selects which database to view. Real write records are available
-for review while safe mode is active.
+The admin's packing history (`/warehouse/history`) opens the Konimbo write audit. It shows
+confirmed writes and recorded send attempts. A separate tab lists saved packages. Both views
+read the warehouse database, so opening or refreshing them uses no Konimbo API requests.
+While safe mode is active, the write audit opens normal-mode records for review.
 
 Before sending a status update, the worker reads the order from Konimbo and saves the previous
 status and a fingerprint of its history. Undo can restore the latest eligible status once an

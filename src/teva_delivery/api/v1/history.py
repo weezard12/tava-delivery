@@ -66,6 +66,7 @@ def writes(
     order_id: OrderNumber = None,
     fulfillment_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> history.HistoryPage[history.StoreWrite]:
+    """Read recorded status and note writes from the selected warehouse database."""
     return history.writes(
         history_context(stores, store),
         before=before,
