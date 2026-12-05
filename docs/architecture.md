@@ -74,9 +74,10 @@ the history of every order is kept.
   (`[מחסן #…]`) before writing. A Cargo create that got no answer becomes *uncertain* and is
   never retried by itself: a person checks Cargo and links the number or confirms it was not
   created.
-- **Labels.** The label link must be Cargo's (`https://api-v2.cargo.co.il/labels/…`) and name
-  the shipment linked to this order (`shipment_<number>_…pdf`), or nothing is printed. A
-  shipment number belongs to one order only. A print that may have happened is never repeated
+- **Labels.** Asked from Cargo with the API key alone (no customer code). The label link must
+  be Cargo's (`https://api-v2.cargo.co.il/labels/…`, or `/storage/shipmentLabels/…` as Cargo's
+  documentation shows) and name the shipment linked to this order (`shipment_<number>_…pdf`),
+  or nothing is printed. A shipment number belongs to one order only. A print that may have happened is never repeated
   without an explicit reprint.
 - **Confirmed writes to the real store.** In normal mode, a request that would add a Konimbo
   write or a Cargo shipment registers a check that runs before its transaction commits; unless

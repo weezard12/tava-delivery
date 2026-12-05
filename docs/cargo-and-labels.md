@@ -3,14 +3,22 @@
 Cargo is the courier. Every label the warehouse prints is Cargo's own PDF; this service never
 draws a label, a barcode or a replacement for one.
 
-The Cargo calls come from Cargo API v2 as Cargo's own WooCommerce plugin uses it
-(`https://api-v2.cargo.co.il/api/`, a Bearer token):
+The Cargo calls are Cargo API v2 (`https://api-v2.cargo.co.il/api/`, a Bearer token), as
+[Cargo's API documentation](https://cargo-506324.docs.buildwithfern.com/cargo-api) (linked from
+cargo.co.il's developer page) and Cargo's own WooCommerce plugin describe them:
 
-| Call | Used for |
-| --- | --- |
-| `POST shipments/print-label` | The label link of a shipment. |
-| `POST shipments/get-status` | Checking a number before it is linked, and following delivery. |
-| `POST shipments/create` | Creating a shipment, with the `cargo` source only. |
+| Call | Used for | Needs the customer code |
+| --- | --- | --- |
+| `POST shipments/print-label` | The label link of a shipment. | No: the token alone. |
+| `POST shipments/get-status` | Checking a number before it is linked, and following delivery. | Yes (`customer_code`). |
+| `POST shipments/create` | Creating a shipment, with the `cargo` source only. | Yes (`customer_code`). |
+
+So with the default `konimbo` source the service needs only `TEVA_CARGO_TOKEN`: Konimbo creates
+the shipments and the token prints their labels. The customer codes and the sender's address
+(`TEVA_CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `TEVA_CARGO_FROM_*`) matter only to the `cargo`
+source. Without a customer code a shipment number is linked without asking Cargo about it
+first (a shipment cancelled in Cargo is not caught) and delivery is not followed; labels print
+all the same.
 
 Cargo has no idempotency key and no lookup by order number, so preventing a duplicate shipment
 is this service's job.
@@ -65,23 +73,15 @@ checks Cargo and either links the shipment that was made or confirms that none w
   the number back as with the `konimbo` source (a `konimbo.find_shipment` job when packing
   ends), or a person links it.
 
-#### The warehouse's flow (chosen 2026-12-01)
+#### The flow chosen on 2026-12-01, dropped on 2026-12-05
 
-The office used to move a batch to the warehouse status, press שידור on each order, and match
-Cargo's labels to the boxes by hand. Now the service does both steps:
-
-1. When packing starts it sets the warehouse status (*preparing* on the settings screen, for
-   example `הודפס למחסן`), so the office sees the warehouse has the order.
-2. When packing ends it creates the Cargo shipment, prints its label (with `auto_print`) and
-   sets *awaiting pickup*.
-
-To set it up, run `bash deploy/setup-cargo.sh` on the Docker server: it asks for Cargo's API
-key (not shown), the customer codes and the sender's address, turns on `TEVA_CARGO_WRITES`,
-stores `RUNTIME_ENV` and deploys. Then, in normal mode on the settings screen, choose *the
-warehouse service directly in Cargo* as the shipment source, the warehouse status as
-*preparing*, leave *the status that sends to Cargo* empty and tick automatic printing. Orders
-the office had already moved to the warehouse status before the switch are not imported (an
-order first seen in the warehouse's own status is the office's), so they finish the old way.
+On 2026-12-01 the warehouse chose to have the service create the shipments itself (this
+source) and set the warehouse status when packing starts. On 2026-12-05 that was dropped:
+Konimbo already creates each shipment when the order's status changes, so the warehouse uses
+the `konimbo` source and the service only prints the labels, with the token alone. The `cargo`
+source stays for a store that wants it: `bash deploy/setup-cargo.sh` asks for the customer
+codes and the sender's address only when you answer yes to *should the warehouse service
+create Cargo shipments itself*.
 
 ### Shipping profiles
 
@@ -103,10 +103,27 @@ number and numbers of shipments cancelled here.
 
 ## Printing the label
 
-1. The label link is asked from Cargo for the attached shipment.
-2. The link must be Cargo's (`https://api-v2.cargo.co.il/labels/…`) and its file must name this
-   shipment (`shipment_<number>_….pdf`). Otherwise nothing is printed and the screen shows
-   *label_mismatch*.
+Printing needs the token, teva-printer (`TEVA_PRINTER_URL`) and a label printer chosen on the
+settings screen. No customer code.
+
+1. The label link is asked from Cargo for the attached shipment, with the body Cargo's
+   documentation gives (no products are printed on the label):
+
+   ```json
+   {"shipment_ids": [5550001], "shipments_data": [{"shipmentId": 5550001, "products": []}]}
+   ```
+
+   Cargo's own plugin sends `{"shipment_ids": "5550001"}` instead. When Cargo answers the
+   documented body with anything but a label link, that form is asked once. A refused token,
+   an unknown shipment or no answer at all is not asked again. Asking for a label creates
+   nothing at Cargo.
+2. The link must be Cargo's and its file must name this shipment, in one of two forms:
+   - `https://api-v2.cargo.co.il/labels/<date>/shipment_<number>_….pdf`, the links Cargo gives
+     today;
+   - `https://api-v2.cargo.co.il/storage/shipmentLabels/<date>/shipments_<number>_….pdf`, the
+     example in Cargo's documentation.
+
+   Otherwise nothing is printed and the screen shows *label_mismatch*.
 3. The link goes to teva-printer's `POST /api/v1/printers/{id}/cargo-labels` with the
    employee's own workspace session, so the printer records who printed. teva-printer fetches
    the PDF from Cargo itself.
@@ -129,3 +146,19 @@ When the label is printed (or not required), the service appends *awaiting picku
 (`ממתין לאיסוף`) with the shipment number in the comment. The order is completed when the
 next import sees that status. Every `cargo_status_sync_minutes` the worker asks Cargo for the
 status of open shipments (20 at a time); a shipment cancelled in Cargo is flagged on its order.
+
+## Setting it up
+
+On the Docker server, as a user that can run docker:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/weezard12/teva-delivery/main/deploy/setup-cargo.sh
+bash setup-cargo.sh                 # the API key (not shown), a label check, RUNTIME_ENV, deploy
+bash setup-cargo.sh --check 1234567 # later: ask Cargo for that shipment's label; changes nothing
+```
+
+The script asks for Cargo's API key, optionally asks Cargo for the label of one real shipment
+with it (`python -m teva_delivery.cargo_check` in the service's container, which prints
+nothing), and asks whether the service should create shipments itself. Only a yes asks for
+the customer codes and the sender's address and turns on `TEVA_CARGO_WRITES`. Then it stores
+`RUNTIME_ENV`, deploys, and says what to choose on the settings screen.

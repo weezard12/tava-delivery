@@ -28,6 +28,8 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
   store.
 - `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`,
   `logs.py`, `stock.py`), dependencies (sign-in), error handlers, the request-ID middleware.
+- `src/teva_delivery/cargo_check.py` - asks Cargo for one shipment's label with the API key
+  alone, prints nothing (`deploy/setup-cargo.sh` runs it in the service's container).
 - `src/teva_delivery/mock_konimbo/` - a mock Konimbo store for tests and trials (its own
   process, `python -m teva_delivery.mock_konimbo`); the service never imports it.
 - `stt/` - the separate speech recognition service (faster-whisper, Python 3.12 image).

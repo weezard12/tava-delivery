@@ -23,7 +23,7 @@ never logged and never shown on the screen.
 | Database | `POSTGRES_HOST`, `_PORT`, `_DATABASE`, `_USER`, `_PASSWORD`, `_SSLMODE` |
 | Sign-in | `AUTH_URL` (the workspace auth service), `AUTH_SERVICE_KEY` (= `TEVA_AUTH_DELIVERY_KEY` there), `AUTH_COOKIE_NAME` |
 | Konimbo | `KONIMBO_TOKEN`, `KONIMBO_SAFE_DATABASE` (safe mode's database), `KONIMBO_MOCK_URL`, `KONIMBO_MOCK_TOKEN` and `KONIMBO_MOCK_DATABASE` (the mock store), `KONIMBO_WRITES` (normal mode's writes when it runs alone), `KONIMBO_STATUS_*`, `KONIMBO_MATCH_*` (the shipping texts of the stages that share a status), `TRANSMIT_ON`, `KONIMBO_NOTE_TITLE`, `KONIMBO_STATUS_USERNAME`, `KONIMBO_PAID_STATUSES`, `KONIMBO_PAID_CATEGORIES`, `KONIMBO_FAILED_PAYMENT_STATUSES`, `IMPORT_DAYS` (0, the default, reads every age), `SYNC_INTERVAL_SECONDS`, `KONIMBO_REQUEST_BUDGET`, `PRODUCT_IMAGES`, `STOCK_SYNC_MINUTES` |
-| Cargo | `CARGO_TOKEN`, `CARGO_WRITES`, `CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `CARGO_FROM_*`, `SHIPMENT_SOURCE`, `SHIPMENT_NUMBER_PATTERN`, `SHIPPING_RULES` (JSON), `CARGO_STATUS_SYNC_MINUTES` |
+| Cargo | `CARGO_TOKEN` (all labels need), `SHIPMENT_SOURCE`, `SHIPMENT_NUMBER_PATTERN`, `SHIPPING_RULES` (JSON), `CARGO_STATUS_SYNC_MINUTES`; only for the `cargo` source: `CARGO_WRITES`, `CARGO_CUSTOMER_CODE_EXPRESS`, `_BOX`, `CARGO_FROM_*` (a customer code also lets the service check numbers with Cargo and follow delivery) |
 | Labels | `PRINTER_URL`, `PRINTER_TOKEN` (standalone teva-printer only), `LABEL_PRINTER_ID`, `PRINT_DIRECT`, `AUTO_PRINT`, `REQUIRE_LABEL_PRINT` |
 | Voice | `STT_URL`, `STT_TOKEN`, `STT_MIN_CONFIDENCE`, `VOICE_HANDS_FREE_CONFIDENCE`, `VOICE_DUPLICATE_SECONDS`, `VOICE_TRANSCRIPT_DAYS`, `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `AI_MODEL` |
 | Packing | `LEASE_SECONDS`, `WORKER_ENABLED`, `WORKER_POLL_SECONDS`, `JOB_MAX_ATTEMPTS` |
@@ -103,18 +103,21 @@ Each step can be checked on the screen before the next one.
    awaiting pickup, the warehouse note title (one that is not a store
    status) and the transmit status. Check that the queue shows the right orders. Packing works;
    every Konimbo write is recorded as *test mode* in safe mode's database and never sent.
-6. **Cargo labels.** Add `TEVA_CARGO_TOKEN` and the customer codes. Set
+6. **Cargo labels.** Add `TEVA_CARGO_TOKEN` (`deploy/setup-cargo.sh` does it, and checks the
+   key against the label of a real shipment). The token alone prints labels; the customer
+   codes and the sender's address are only for the `cargo` source. Set
    `TEVA_PRINTER_URL=http://teva-printer:8000` and choose the label printer on the settings
    screen. Link a real shipment by hand on a test order and print its label.
 7. **Normal mode.** Only after the mock store and safe mode worked: choose normal mode on the
    settings screen and choose the status names again (each mode keeps its own settings). Pack one real order end to end, confirming each write the screen asks
    about, and check in Konimbo that the transmit status, the Cargo shipment and awaiting pickup
    appear. Only with the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
-   **The service sends to Cargo itself** (the flow chosen on 2026-12-01): `bash
-   deploy/setup-cargo.sh` on the Docker server asks for Cargo's API key (not shown), the
-   customer codes and the sender's address, turns on `TEVA_CARGO_WRITES`, stores `RUNTIME_ENV`
-   and deploys, then says what to choose on the settings screen
-   ([cargo-and-labels.md](cargo-and-labels.md), "The warehouse's flow").
+   **Konimbo creates the shipments** (the warehouse's flow since 2026-12-05): `bash
+   deploy/setup-cargo.sh` on the Docker server asks for Cargo's API key (not shown), checks it
+   against a real shipment's label, stores `RUNTIME_ENV` and deploys, then says what to choose
+   on the settings screen. It asks for the customer codes and the sender's address, and turns
+   on `TEVA_CARGO_WRITES`, only if the service should create the shipments itself
+   ([cargo-and-labels.md](cargo-and-labels.md), "Setting it up").
 8. **Voice.** Set `TEVA_STT_URL=http://teva-delivery-stt:9000` and a `TEVA_STT_TOKEN`;
    optionally `TEVA_AI_PROVIDER=anthropic` with `TEVA_ANTHROPIC_API_KEY`.
 

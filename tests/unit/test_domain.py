@@ -144,6 +144,19 @@ def test_finished_orders_cannot_be_packed_again() -> None:
         ("https://api-v2.cargo.co.il:8443/labels/x/shipment_123456_a.pdf", "123456", False),
         ("https://user@api-v2.cargo.co.il/labels/x/shipment_123456_a.pdf", "123456", False),
         ("https://api-v2.cargo.co.il/other/shipment_123456_a.pdf", "123456", False),
+        # The form Cargo's API documentation shows.
+        (
+            "https://api-v2.cargo.co.il/storage/shipmentLabels/2024.06.13/shipments_123456_1.pdf",
+            "123456",
+            True,
+        ),
+        (
+            "https://api-v2.cargo.co.il/storage/shipmentLabels/2024.06.13/shipments_1234567_1.pdf",
+            "123456",
+            False,
+        ),
+        ("https://api-v2.cargo.co.il/storage/other/shipments_123456_1.pdf", "123456", False),
+        ("https://api-v2.cargo.co.il/labels/x/shipments_123456_.pdf.exe", "123456", False),
     ],
 )
 def test_a_label_is_only_printed_for_its_own_shipment(
