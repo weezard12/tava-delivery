@@ -25,7 +25,7 @@ from ..domain.enums import FulfillmentState, LineKind
 from ..domain.errors import ProviderError
 from ..domain.identity import SYSTEM_ACTOR
 from ..domain.ports import OrderStore, StoreProduct
-from ..persistence.models import Fulfillment, Line, Product, RuntimeSetting, SyncRun
+from ..persistence.models import Fulfillment, Line, Order, Product, RuntimeSetting, SyncRun
 from .context import Context
 from .overview import run_view
 from .presenter import product_image_url
@@ -260,7 +260,12 @@ class Stock:
             rows = session.execute(
                 select(Line, Fulfillment.state)
                 .join(Fulfillment, Fulfillment.id == Line.fulfillment_id)
-                .where(Fulfillment.state.in_(list(OPEN)), Line.removed.is_(False))
+                .join(Order, Order.id == Line.order_id)
+                .where(
+                    Fulfillment.state.in_(list(OPEN)),
+                    Line.removed.is_(False),
+                    Order.in_scope.is_(True),
+                )
             ).all()
             by_item: dict[str, Demand] = defaultdict(Demand)
             by_variant: dict[str, Demand] = defaultdict(Demand)

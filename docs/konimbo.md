@@ -9,7 +9,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 
 | Call | Used for |
 | --- | --- |
-| `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page by the `X-Pagination-Links` header, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
+| `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page using Konimbo's pagination headers, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
 | `GET /items/{id}?attributes=id,title,images` | A product picture for packing, a few per sync. |
@@ -42,6 +42,9 @@ store knows changes the order's state; any other title only adds a line to its h
   The warehouse queue lists the stages in this order. It sorts consolidation and self-pickup
   by descending order number, urgent orders by phone number, and the other lists by ascending
   order number. The awaiting-inventory filter also shows orders the warehouse placed on hold.
+  The queue shows the separate Konimbo counts from the last import that read every configured
+  listing. These count store orders in the six stages. Warehouse counts count packing units,
+  including local stock holds and duplicate decisions; safe-mode activity stays in that database.
 
   None of the lists has a date limit. The last three share a status and are told apart by the
   text the office types in the admin's search box; Konimbo's API has no search, so the service
@@ -73,6 +76,23 @@ store knows changes the order's state; any other title only adds a line to its h
   reads the order and looks for the marker, so a write whose answer was lost is not repeated.
 - Writes to one order run in order, one at a time.
 
+## Packing history
+
+The admin's packing history (`/warehouse/history`) opens the Konimbo write audit. It shows
+confirmed writes and recorded send attempts. A separate tab lists saved packages. Both views
+read the warehouse database, so opening or refreshing them uses no Konimbo API requests.
+While safe mode is active, the write audit opens normal-mode records for review.
+
+Before sending a status update, the worker reads the order from Konimbo and saves the previous
+status and a fingerprint of its history. Undo can restore the latest eligible status once an
+admin confirms it in normal mode. The worker reads the order again and checks the current
+status and history before appending the restoration. Konimbo has no conditional status write,
+so an edit made between that read and write can still race with the restoration.
+
+Konimbo's history is append-only. Undo covers status restoration and records its own entry.
+Updates without a verified previous state, and updates associated with a shipment or label,
+require manual review. Older jobs remain visible with the information available at the time.
+
 ## The import
 
 Every `sync_interval_seconds` (default 120), when the request budget has room for it, the
@@ -91,11 +111,11 @@ by default, limits it to the orders created in the last days):
 - If the office moves an order between categories, the queue follows. If it moves it to
   awaiting inventory, the order appears under the awaiting-inventory filter and leaves automatic
   packing navigation until stock arrives.
-- An order that left every stage before packing started leaves the queue; one that is being
-  packed is flagged for the employee instead. A listing can shift while it is paged (an order
-  that leaves moves the later ones up a page), so an open order no listing showed is read on its
-  own (`GET /orders/{id}`, at most 10 an import) and leaves only if it is in no stage; one not
-  read yet waits for the next import.
+- Once Konimbo confirms that all of a packing unit's orders have left the stages, it leaves
+  the active queue. Progress is kept and an order in progress is flagged for the packer.
+  A listing can shift while it is paged, so missing orders are read individually
+  (`GET /orders/{id}`, at most 10 per import and least recently seen first). The sync reports
+  any orders still pending verification, and later runs continue that work.
 - The service's own statuses (packing started, sent to Cargo) hold every order the office ever
   moved there, so they are read only as far back as the oldest order the warehouse is working
   on, and not at all when it works on none.

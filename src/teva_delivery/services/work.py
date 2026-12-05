@@ -28,14 +28,24 @@ from ..domain.enums import (
 from ..domain.errors import ServiceError
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
-from ..persistence.models import Fulfillment, Order, WorkSession
+from ..persistence.models import Fulfillment, Order, SyncRun, WorkSession
 from .completion import PURPOSE_INVENTORY, PURPOSE_RESTORE, Completion, jobs_with, store_job
 from .context import Context
 from .packing import ActionInput, Packing, amount
 from .presenter import Presenter, active_lines, line_facts, progress_of
 from .printing import Printing
 from .records import audit, changed, get_fulfillment, held_by_other, log_event, move
-from .views import ActionResult, FulfillmentView, Position, QueueCount, QueueView, WorkView
+from .sync import KONIMBO_STAGE_COUNTS
+from .views import (
+    ActionResult,
+    FulfillmentView,
+    KonimboQueueCounts,
+    KonimboStageCount,
+    Position,
+    QueueCount,
+    QueueView,
+    WorkView,
+)
 
 HISTORY_LIMIT = 50
 QUEUE_LIMIT = 300
@@ -170,7 +180,8 @@ class Work:
 
     def _ready_count(self, session: Session, category: Category | None, batch: list[int]) -> int:
         query = select(func.count(Fulfillment.id)).where(
-            Fulfillment.state.in_([FulfillmentState.READY, FulfillmentState.PAUSED])
+            Fulfillment.state.in_([FulfillmentState.READY, FulfillmentState.PAUSED]),
+            Fulfillment.orders.any(Order.in_scope.is_(True)),
         )
         if batch:
             query = query.where(Fulfillment.id.in_(batch))
@@ -232,7 +243,7 @@ class Work:
         fulfillment.skip_reason = None
         log_event(session, fulfillment, EventKind.CLAIMED, actor=actor.id, now=now)
         if not fulfillment.preparing_sent:
-            self.completion.on_claim(session, fulfillment)
+            self.completion.on_claim(session, fulfillment, actor=actor.id)
         changed(session, self.context.events, fulfillment, now)
 
     def _leave(self, session: Session, actor: Principal, fulfillment: Fulfillment) -> None:
@@ -281,6 +292,7 @@ class Work:
                 title=config.status_awaiting_inventory,
                 comment="",
                 key=f"inventory:{fulfillment.id}:{order.id}:{count + 1}",
+                actor=actor.id,
             )
         audit(session, "inventory.missing", actor=actor.id, now=now, fulfillment_id=fulfillment.id)
 
@@ -318,6 +330,7 @@ class Work:
                 if (
                     fulfillment is not None
                     and fulfillment.state in (FulfillmentState.READY, FulfillmentState.PAUSED)
+                    and any(order.in_scope for order in fulfillment.orders)
                     and not held_by_other(fulfillment, actor.id, now)
                 ):
                     return fulfillment
@@ -327,7 +340,10 @@ class Work:
         query = (
             select(Fulfillment.id)
             .outerjoin(Order, Order.id == Fulfillment.primary_order_id)
-            .where(Fulfillment.state == FulfillmentState.READY)
+            .where(
+                Fulfillment.state == FulfillmentState.READY,
+                Fulfillment.orders.any(Order.in_scope.is_(True)),
+            )
         )
         if row.category:
             query = query.where(Fulfillment.category == row.category)
@@ -512,48 +528,38 @@ class Work:
 
     def queue(self, actor: Principal, category: Category | None = None) -> QueueView:
         with self.context.db.session() as session:
-            counts = []
-            for item in QUEUE_CATEGORIES:
-                ready = session.scalar(
-                    select(func.count(Fulfillment.id)).where(
-                        Fulfillment.category == item,
-                        Fulfillment.state == FulfillmentState.READY,
-                    )
-                )
-                busy = session.scalar(
-                    select(func.count(Fulfillment.id)).where(
-                        Fulfillment.category == item,
-                        Fulfillment.state.in_(
-                            [
-                                FulfillmentState.PACKING,
-                                FulfillmentState.PAUSED,
-                                FulfillmentState.SKIPPED,
-                            ]
-                        ),
-                    )
-                )
-                counts.append(
-                    QueueCount(
-                        category=item,
-                        label=CATEGORY_LABELS[item],
-                        ready=int(ready or 0),
-                        in_progress=int(busy or 0),
-                    )
-                )
-            awaiting = session.scalar(
-                select(func.count(Fulfillment.id)).where(
-                    Fulfillment.state == FulfillmentState.AWAITING_INVENTORY
-                )
+            visible = (
+                Fulfillment.state.in_(list(LISTED)),
+                Fulfillment.orders.any(Order.in_scope.is_(True)),
             )
-            review = session.scalar(
-                select(func.count(Fulfillment.id)).where(
-                    Fulfillment.state == FulfillmentState.REVIEW
+            by_stage_and_state = {
+                (stage, state): count
+                for stage, state, count in session.execute(
+                    select(Fulfillment.category, Fulfillment.state, func.count(Fulfillment.id))
+                    .where(*visible)
+                    .group_by(Fulfillment.category, Fulfillment.state)
                 )
-            )
+            }
+            counts = [
+                QueueCount(
+                    category=stage,
+                    label=CATEGORY_LABELS[stage],
+                    ready=by_stage_and_state.get((stage, FulfillmentState.READY), 0),
+                    in_progress=sum(
+                        by_stage_and_state.get((stage, state), 0)
+                        for state in (
+                            FulfillmentState.PACKING,
+                            FulfillmentState.PAUSED,
+                            FulfillmentState.SKIPPED,
+                        )
+                    ),
+                )
+                for stage in QUEUE_CATEGORIES
+            ]
             query = (
                 select(Fulfillment)
                 .outerjoin(Order, Order.id == Fulfillment.primary_order_id)
-                .where(Fulfillment.state.in_(list(LISTED)))
+                .where(*visible)
             )
             waiting = Fulfillment.state == FulfillmentState.AWAITING_INVENTORY
             if category is Category.AWAITING_INVENTORY:
@@ -563,10 +569,40 @@ class Work:
             rows = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
             return QueueView(
                 counts=counts,
-                awaiting_inventory=int(awaiting or 0),
-                review=int(review or 0),
+                awaiting_inventory=sum(
+                    count
+                    for (_, state), count in by_stage_and_state.items()
+                    if state == FulfillmentState.AWAITING_INVENTORY
+                ),
+                review=sum(
+                    count
+                    for (_, state), count in by_stage_and_state.items()
+                    if state == FulfillmentState.REVIEW
+                ),
+                total=sum(by_stage_and_state.values()),
+                konimbo=self._konimbo_counts(session),
                 items=[self.presenter.queue_item(item, actor) for item in rows],
             )
+
+    def _konimbo_counts(self, session: Session) -> KonimboQueueCounts | None:
+        if self.context.store_kind not in ("safe", "konimbo"):
+            return None
+        key = KONIMBO_STAGE_COUNTS[Category.AWAITING_INVENTORY]
+        run = session.scalars(
+            select(SyncRun)
+            .where(SyncRun.kind == "konimbo.import", SyncRun.counts[key].as_integer().is_not(None))
+            .order_by(SyncRun.started_at.desc(), SyncRun.id.desc())
+            .limit(1)
+        ).first()
+        if run is None:
+            return None
+        stages = [
+            KonimboStageCount(category=stage, label=CATEGORY_LABELS[stage], orders=run.counts[key])
+            for stage, key in KONIMBO_STAGE_COUNTS.items()
+        ]
+        return KonimboQueueCounts(
+            counted_at=run.started_at, total=sum(stage.orders for stage in stages), stages=stages
+        )
 
     # Inventory came back.
 
@@ -603,6 +639,7 @@ class Work:
                         title=order.origin_status,
                         comment="המלאי הגיע, ההזמנה חזרה לתור האריזה.",
                         key=f"restore:{fulfillment.id}:{order.id}:{count + 1}",
+                        actor=actor.id,
                     )
             audit(
                 session,

@@ -116,6 +116,30 @@ def test_list_orders_follows_the_pagination_header() -> None:
     assert "credit_card_details" not in params["attributes"]
 
 
+def test_list_orders_keeps_reading_when_the_next_link_is_missing() -> None:
+    pickup = {"id": 3, "title": "נקודות איסוף BOX"}
+    # The first three pages have 51 paid pickup orders, plus nine courier orders.
+    # The remaining 26 pickup orders are beyond the missing link.
+    orders = [order(number, shipping=pickup) for number in range(1, 52)]
+    orders.extend(order(number) for number in range(52, 61))
+    orders.extend(order(number, shipping=pickup) for number in range(61, 87))
+    size = 20
+    pages: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params["page"])
+        pages.append(page)
+        headers = {"X-Pagination-Total": str(len(orders)), "X-Pagination-Per-Page": str(size)}
+        if page != 3 and page * size < len(orders):
+            headers["X-Pagination-Links"] = f'</v1/orders?page={page + 1}>; rel="next"'
+        return httpx.Response(200, json=orders[(page - 1) * size : page * size], headers=headers)
+
+    found = list(client(handler).list_orders("הזמנה חדשה", None))
+    assert pages == [1, 2, 3, 4, 5]
+    assert len({found_order.id for found_order in found}) == len(orders)
+    assert sum(found_order.shipping_title == pickup["title"] for found_order in found) == 77
+
+
 def test_a_listing_konimbo_found_nothing_in_is_empty_not_an_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -317,7 +341,7 @@ def test_konimbo_near_its_limit_stops_the_client() -> None:
 def test_next_page() -> None:
     header = (
         '<https://api.konimbo.co.il/v1/orders?page=1>; rel="prev", '
-        '<https://api.konimbo.co.il/v1/orders?page=3>; rel="next"'
+        '<https://api.konimbo.co.il/v1/orders?attributes=id,shipping&page=3>; rel="next"'
     )
     assert next_page(header) == 3
     assert next_page(None) is None

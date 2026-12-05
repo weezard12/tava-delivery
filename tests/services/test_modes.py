@@ -10,6 +10,7 @@ from sqlalchemy import select
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import StoreKind
 from teva_delivery.domain.enums import Action, FulfillmentState, JobKind, JobState, PrintMode
+from teva_delivery.domain.errors import ServiceError
 from teva_delivery.domain.ports import ShipmentStatus
 from teva_delivery.persistence.database import Database
 from teva_delivery.persistence.models import Job, Order, PrintJob, WorkSession
@@ -418,3 +419,36 @@ def test_a_completion_heard_by_the_open_microphone_is_confirmed_on_the_screen(
     assert result.data["request"]["action"] == "complete_order"
     assert normal.work.show(DANA, view.id).state is FulfillmentState.PACKING
     assert [job.payload["purpose"] for job in jobs(normal)] == ["preparing"]
+
+
+def test_undo_reads_back_a_lost_answer_without_repeating_the_write(
+    build_live: Build, clock: ManualClock
+) -> None:
+    live = build_live()
+    view = opened(live)
+    store = konimbo(live)
+    order_id = view.orders[0].id
+    before = store.get_order(order_id).status_title
+    assert before is not None
+    live.worker.drain()
+    [original] = jobs(live)
+    reversal_id = live.jobs.undo(ADMIN, original.id)
+    store.lose_next_answer = True
+    live.worker.drain()
+    assert jobs(live)[-1].state == JobState.PENDING
+
+    settle(live, clock)
+    reversal = jobs(live)[-1]
+    assert (reversal.id, reversal.state) == (reversal_id, JobState.SUCCEEDED)
+    assert store.get_order(order_id).status_title == before
+    assert store.writes == [(order_id, PREPARING), (order_id, before)]
+
+
+def test_an_update_that_transmits_to_cargo_cannot_be_undone(build_live: Build) -> None:
+    live = build_live(labels=True, transmit_on="claim")
+    opened(live)
+    live.worker.drain()
+    original = next(job for job in jobs(live) if job.payload["purpose"] == "transmit")
+    assert original.state == JobState.SUCCEEDED
+    with pytest.raises(ServiceError, match="store_undo_shipping"):
+        live.jobs.undo(ADMIN, original.id)

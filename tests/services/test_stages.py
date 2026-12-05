@@ -16,7 +16,8 @@ import pytest
 from sqlalchemy import select
 
 from teva_delivery.core.clock import ManualClock
-from teva_delivery.domain.enums import Category, FulfillmentState
+from teva_delivery.core.config import StoreKind
+from teva_delivery.domain.enums import Action, Category, FulfillmentState
 from teva_delivery.domain.mock_orders import MockOrderOptions
 from teva_delivery.mock_konimbo.app import create_app
 from teva_delivery.mock_konimbo.store import MockStore
@@ -26,10 +27,10 @@ from teva_delivery.providers.demo import BOX, HOME, SELF_PICKUP
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.services.container import Services, build_services
 from teva_delivery.services.context import Context, Providers
-from teva_delivery.services.sync import IMPORT_RESERVE
+from teva_delivery.services.sync import IMPORT_RESERVE, VERIFY_LIMIT
 from teva_delivery.services.warehouse_config import SETTINGS_KEY, RuntimeConfig
 
-from ..support import ADMIN, DANA, MOCK_TOKEN, app_transport, live_settings
+from ..support import ADMIN, DANA, MOCK_TOKEN, act, app_transport, live_settings
 
 AWAITING = "ממתין למלאי"
 CONSOLIDATION = "איחוד הזמנות"
@@ -118,7 +119,14 @@ def konimbo(tmp_path: Path, clock: ManualClock) -> Konimbo:
     return Konimbo(tmp_path, clock)
 
 
-def wire(tmp_path: Path, clock: ManualClock, konimbo: Konimbo, **overrides: Any) -> Services:
+def wire(
+    tmp_path: Path,
+    clock: ManualClock,
+    konimbo: Konimbo,
+    *,
+    store: StoreKind = "mock",
+    **overrides: Any,
+) -> Services:
     settings = live_settings(tmp_path, **overrides)
     db = Database(tmp_path / f"stages-{len(overrides)}.sqlite3")
     db.migrate()
@@ -127,9 +135,10 @@ def wire(tmp_path: Path, clock: ManualClock, konimbo: Konimbo, **overrides: Any)
         budget=settings.konimbo_request_budget,
         transport=konimbo.transport,
         base_url=settings.konimbo_mock_base_url,
+        read_only=store == "safe",
     )
     context = Context(
-        settings=settings, db=db, providers=Providers(store=client), clock=clock, store="mock"
+        settings=settings, db=db, providers=Providers(store=client), clock=clock, store=store
     )
     return build_services(context)
 
@@ -247,6 +256,75 @@ def test_an_order_the_listing_missed_is_read_before_it_leaves(
         if not request.url.path.endswith("/orders")
     )
     assert read_alone == sorted([kept, moved])
+
+    # An order brought back by the office can be picked again.
+    konimbo.store.append_statuses(moved, [{"status_option_title": NEW, "username": "משרד"}])
+    live.sync.run()
+    assert stage(live, moved) == (Category.REGULAR, FulfillmentState.READY)
+
+
+def test_safe_mode_counts_konimbo_orders_separately_from_local_stock_holds(
+    tmp_path: Path, clock: ManualClock, konimbo: Konimbo
+) -> None:
+    real_stock = [konimbo.place(AWAITING) for _ in range(3)]
+    local_stock = [konimbo.place(NEW) for _ in range(28)]
+    safe = wire(tmp_path, clock, konimbo, store="safe")
+    try:
+        assert safe.work.queue(DANA).konimbo is None
+        safe.sync.run()
+        for _ in local_stock:
+            view = safe.work.next(DANA).fulfillment
+            assert view is not None
+            act(safe, DANA, view.id, Action.REPORT_MISSING_INVENTORY, line_id=view.lines[0].id)
+            safe.work.release(DANA, view.id)
+        safe.worker.drain()
+        assert safe.sync.run().outcome == "succeeded"
+        queue = safe.work.queue(DANA)
+        assert queue.awaiting_inventory == 31
+        assert queue.total == 31
+        assert queue.konimbo is not None and queue.konimbo.total == 31
+        stages = {stage.category: stage.orders for stage in queue.konimbo.stages}
+        assert stages[Category.AWAITING_INVENTORY] == 3
+        assert stages[Category.REGULAR] == 28
+
+        # The office takes twelve orders out of the packing stages in Konimbo.
+        removed = local_stock[: VERIFY_LIMIT + 2]
+        for order_id in removed:
+            konimbo.store.append_statuses(
+                order_id, [{"status_option_title": "בוטל", "username": "משרד"}]
+            )
+        run = safe.sync.run()
+        assert (run.outcome, run.error) == ("partial", "orders_pending_verification")
+        assert run.counts["pending_verification"] == 2
+        assert safe.sync.run().outcome == "succeeded"
+        reconciled = safe.work.queue(DANA, Category.AWAITING_INVENTORY)
+        assert reconciled.total == reconciled.awaiting_inventory == 31 - len(removed)
+        assert {item.order_ids[0] for item in reconciled.items} == set(
+            real_stock + local_stock[len(removed) :]
+        )
+        assert reconciled.konimbo is not None and reconciled.konimbo.total == reconciled.total
+        assert safe.stock.view().awaiting_orders == reconciled.awaiting_inventory
+        assert all(request.method == "GET" for request in konimbo.requests)
+    finally:
+        safe.context.db.dispose()
+
+
+def test_verification_moves_past_orders_the_listing_keeps_missing(
+    live: Services, konimbo: Konimbo, clock: ManualClock
+) -> None:
+    orders = [konimbo.place(NEW) for _ in range(VERIFY_LIMIT + 1)]
+    live.sync.run()
+    konimbo.hidden.update(orders)
+    last = orders[-1]
+    konimbo.store.append_statuses(last, [{"status_option_title": "בוטל", "username": "משרד"}])
+
+    clock.advance(60)
+    first = live.sync.run()
+    assert first.counts["pending_verification"] == 1
+    assert stage(live, last) == (Category.REGULAR, FulfillmentState.READY)
+    clock.advance(60)
+    live.sync.run()
+    assert stage(live, last) == (Category.REGULAR, FulfillmentState.CANCELLED)
 
 
 def test_queue_follows_the_admin_lists_and_includes_orders_moved_to_waiting_stock(

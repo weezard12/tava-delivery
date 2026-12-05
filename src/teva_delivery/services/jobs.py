@@ -6,14 +6,17 @@ the order's history is read back: if the marker is there, the first write landed
 never repeated blindly.
 """
 
+import hashlib
+import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.enums import (
+    ACTIVE_JOB_STATES,
     USABLE_SHIPMENT_STATES,
     JobKind,
     JobState,
@@ -27,10 +30,14 @@ from ..persistence.models import Fulfillment, Job, Line, Order, Shipment
 from .completion import (
     PURPOSE_FIND,
     PURPOSE_INVENTORY,
+    PURPOSE_PICKUP,
     PURPOSE_TRANSMIT,
+    PURPOSE_UNDO,
     Completion,
+    find_job,
     jobs_with,
     store_effect,
+    store_job,
     store_numbers,
     usable_shipment,
 )
@@ -40,6 +47,11 @@ from .records import audit, changed, get_fulfillment, present
 from .shipments import Shipments
 
 logger = logging.getLogger("teva_delivery.jobs")
+
+STORE_WRITES = (JobKind.KONIMBO_STATUS, JobKind.KONIMBO_NOTE)
+UNDO_STOP_ERRORS = frozenset(
+    {"store_undo_conflict", "store_undo_newer", "store_undo_shipping", "konimbo_status_unknown"}
+)
 
 # Konimbo's own comments are trusted from this long before the status change on.
 CLOCK_SKEW = timedelta(minutes=5)
@@ -69,6 +81,102 @@ def landed(order: StoreOrder, marker: str) -> bool:
     return any(status.comment and marker in status.comment for status in order.statuses)
 
 
+def history_fingerprint(order: StoreOrder, *, without: str | None = None) -> str:
+    """Compare provider snapshots without keeping the history's text or depending on its order."""
+    entries = sorted(
+        json.dumps([entry.title, entry.comment, entry.username, str(entry.created_at)])
+        for entry in order.statuses
+        if without is None or without not in (entry.comment or "")
+    )
+    data = [entries, sorted(order.references), order.payment_status, order.shipping_id]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def undo_shipping_risk(session: Session, context: Context, job: Job) -> bool:
+    fulfillment = session.get(Fulfillment, job.fulfillment_id) if job.fulfillment_id else None
+    if fulfillment is None:
+        return True
+    order = session.get(Order, job.order_id) if job.order_id else None
+    if order is None or order.fulfillment_id != fulfillment.id:
+        return True
+    if session.scalar(
+        select(Shipment.id).where(Shipment.fulfillment_id == fulfillment.id).limit(1)
+    ):
+        return True
+    config = context.config()
+    titles = (job.payload.get("before_status"), job.payload.get("title"))
+    if config.status_transmit and config.status_transmit in titles:
+        return True
+    if fulfillment.shipping_profile == ShippingProfile.NONE:
+        return False
+    if job.payload.get("purpose") == PURPOSE_PICKUP or config.status_awaiting_pickup in titles:
+        return True
+    # A transmit/pickup job can have opened a shipment even before its number is imported.
+    return (
+        session.scalar(
+            select(Job.id)
+            .where(
+                Job.fulfillment_id == fulfillment.id,
+                Job.payload["purpose"].as_string().in_((PURPOSE_TRANSMIT, PURPOSE_PICKUP)),
+                Job.payload["sent"].as_boolean().is_(True),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def undo_block(
+    session: Session, context: Context, job: Job, *, queued_id: int | None = None
+) -> str | None:
+    payload = job.payload
+    if (
+        context.store_dry_run
+        or context.jobs_on_hold
+        or context.providers.store is None
+        or not context.serving()
+    ):
+        return "store_undo_unavailable"
+    if job.kind == JobKind.KONIMBO_NOTE:
+        return "store_undo_note"
+    if (
+        job.kind != JobKind.KONIMBO_STATUS
+        or job.dry_run
+        or not job.order_id
+        or job.state != JobState.SUCCEEDED
+        or not payload.get("before_status")
+        or payload.get("purpose") == PURPOSE_UNDO
+    ):
+        return "store_undo_not_confirmed"
+    if payload["before_status"] == payload.get("title"):
+        return "store_undo_no_change"
+    if payload.get("purpose") == PURPOSE_TRANSMIT:
+        return "store_undo_shipping"
+    if not (job.result or {}).get("undo_fingerprint"):
+        return "store_undo_not_confirmed"
+    related = select(Job.id).where(
+        Job.order_id == job.order_id,
+        Job.kind.in_(STORE_WRITES),
+        Job.id != job.id,
+        (Job.id > job.id) | Job.state.in_(ACTIVE_JOB_STATES),
+    )
+    if queued_id is not None:
+        related = related.where(Job.id != queued_id)
+    if session.scalar(related.limit(1)) is not None:
+        return "store_undo_newer"
+    if undo_shipping_risk(session, context, job):
+        return "store_undo_shipping"
+    return None
+
+
+def retryable_store_job(job: Job) -> bool:
+    return (
+        job.kind in (*STORE_WRITES, JobKind.KONIMBO_FIND_SHIPMENT)
+        and job.state in (JobState.FAILED, JobState.UNCERTAIN)
+        and (job.payload.get("purpose") != PURPOSE_UNDO or job.last_error not in UNDO_STOP_ERRORS)
+    )
+
+
 def missing_summary(session: Session, fulfillment_id: int) -> str | None:
     lines = session.scalars(
         select(Line)
@@ -96,12 +204,106 @@ class StoreJobs:
 
     # Status and note writes.
 
+    def undo(self, actor: Principal, job_id: int) -> int:
+        if not actor.admin:
+            raise ServiceError("admin_required")
+        context = self.context
+        with context.db.session(write=True) as session:
+            original = session.get(Job, job_id, with_for_update=True)
+            if original is None or original.kind not in STORE_WRITES:
+                raise ServiceError("job_not_found")
+            if context.store_dry_run or not context.serving():
+                raise ServiceError("store_undo_unavailable")
+            key = f"undo:{job_id}"
+            existing = find_job(session, key)
+            if existing is not None:
+                return existing.id
+            blocked = undo_block(session, context, original)
+            if blocked:
+                raise ServiceError(blocked)
+            fulfillment = get_fulfillment(session, original.fulfillment_id or 0)
+            job = store_job(
+                session,
+                context,
+                fulfillment,
+                str(original.order_id),
+                purpose=PURPOSE_UNDO,
+                title=str(original.payload["before_status"]),
+                comment=f"שחזור סטטוס קודם על ידי המחסן (ביטול עדכון {job_id}).",
+                key=key,
+                actor=actor.id,
+                reverts_id=job_id,
+            )
+            audit(
+                session,
+                "konimbo.undo_requested",
+                actor=actor.id,
+                now=context.now(),
+                fulfillment_id=fulfillment.id,
+                job=job.id,
+                original=job_id,
+            )
+            return job.id
+
+    def _prepare_send(
+        self, job_id: int, order: StoreOrder | None, lease: datetime
+    ) -> datetime | None:
+        """Persist an attempt before calling the provider, after the fresh undo safety check."""
+        context = self.context
+        with context.db.session(write=True) as session:
+            job = session.get(Job, job_id, with_for_update=True)
+            now = context.now()
+            if (
+                job is None
+                or job.state != JobState.RUNNING
+                or job.lease_until != lease
+                or lease < now
+            ):
+                return None
+            if context.jobs_on_hold:
+                job.attempts -= 1
+                retry_later(job, "store_switched", now, timedelta())
+                return None
+            payload = dict(job.payload)
+            reverts_id = payload.get("reverts_id")
+            if reverts_id is not None:
+                original = present(session.get(Job, reverts_id))
+                reason = undo_block(session, context, original, queued_id=job.id)
+                if reason is None and (
+                    order is None
+                    or order.status_title != original.payload.get("title")
+                    or history_fingerprint(order) != (original.result or {}).get("undo_fingerprint")
+                ):
+                    reason = "store_undo_conflict"
+                if reason is None and order is not None and store_numbers(context.config(), order):
+                    reason = "store_undo_shipping"
+                if reason:
+                    job.last_error = reason
+                    finish(job, JobState.FAILED, now)
+                    self._notify(session, job)
+                    return None
+            if order is not None and not payload.get("sent"):
+                payload["before_status"] = order.status_title
+                payload["before_fingerprint"] = history_fingerprint(order)
+            job.payload = {
+                **payload,
+                "sent": True,
+                "first_sent_at": payload.get("first_sent_at")
+                if payload.get("sent")
+                else now.isoformat(),
+                "last_sent_at": now.isoformat(),
+                "send_attempts": int(payload.get("send_attempts", 0)) + 1,
+            }
+            job.lease_until = now + timedelta(seconds=context.settings.lease_seconds)
+            return job.lease_until
+
     def run_write(self, job_id: int) -> None:
         context = self.context
         with context.db.session(write=True) as session:
             job = session.get(Job, job_id, with_for_update=True)
-            if job is None or job.state != JobState.RUNNING:
+            if job is None or job.state != JobState.RUNNING or job.lease_until is None:
                 return
+            lease = job.lease_until
             payload = dict(job.payload)
             now = context.now()
             if payload.get("purpose") == PURPOSE_INVENTORY and job.fulfillment_id is not None:
@@ -135,15 +337,17 @@ class StoreJobs:
                 self._notify(session, job)
                 return
             maybe_sent = bool(payload.get("sent"))
-            if not maybe_sent:
-                # On record before the request leaves: a crash after this reads back first.
-                job.payload = {**payload, "sent": True}
+            read_first = maybe_sent or job.kind == JobKind.KONIMBO_STATUS
         store = context.providers.store
         order_id = str(payload["order_id"])
         marker = str(payload["marker"])
         try:
-            order = store.get_order(order_id) if maybe_sent else None
+            order = store.get_order(order_id) if read_first else None
             if order is None or not landed(order, marker):
+                renewed_lease = self._prepare_send(job_id, order, lease)
+                if renewed_lease is None:
+                    return
+                lease = renewed_lease
                 order = store.append_status(
                     order_id,
                     title=str(payload["title"]),
@@ -153,26 +357,45 @@ class StoreJobs:
                 if not landed(order, marker):
                     order = store.get_order(order_id)
         except ProviderError as error:
-            self._failed_attempt(job_id, error)
+            self._failed_attempt(job_id, error, lease)
             return
         with context.db.session(write=True) as session:
             job = session.get(Job, job_id, with_for_update=True)
-            job = present(job)
+            if job is None or job.state != JobState.RUNNING or job.lease_until != lease:
+                return
             now = context.now()
             if not landed(order, marker):
                 self._give_up_or_retry(job, "konimbo_unverified", now)
                 self._notify(session, job)
                 return
+            result: dict[str, Any] = {"status": order.status_title, "write_confirmed": True}
             if payload.get("changes_state") and order.status_title != payload["title"]:
                 # Konimbo kept the line in the history but the order did not move: the name
                 # is not one of the store's order states.
                 job.last_error = "konimbo_status_unknown"
-                finish(job, JobState.FAILED, now, {"status": order.status_title})
+                finish(job, JobState.FAILED, now, result)
                 self._notify(session, job)
                 return
-            finish(job, JobState.SUCCEEDED, now, {"status": order.status_title})
+            if payload.get("purpose") != PURPOSE_UNDO and job.payload.get(
+                "before_fingerprint"
+            ) == history_fingerprint(order, without=marker):
+                result["undo_fingerprint"] = history_fingerprint(order)
+            job.last_error = None
+            finish(job, JobState.SUCCEEDED, now, result)
             self._record_status(session, job, order)
-            self.completion.after_store_job(session, job)
+            if payload.get("purpose") == PURPOSE_UNDO:
+                audit(
+                    session,
+                    "konimbo.undo_applied",
+                    actor=payload["actor"],
+                    now=now,
+                    fulfillment_id=job.fulfillment_id,
+                    job=job.id,
+                    original=payload["reverts_id"],
+                )
+                self._notify(session, job)
+            else:
+                self.completion.after_store_job(session, job)
 
     def _simulate(self, session: Session, job: Job, payload: dict[str, Any]) -> None:
         """Safe mode: the order's status changes in the safe database as Konimbo's would."""
@@ -189,10 +412,11 @@ class StoreJobs:
         if order is not None and store_order.status_title:
             order.status_title = store_order.status_title
 
-    def _failed_attempt(self, job_id: int, error: ProviderError) -> None:
+    def _failed_attempt(self, job_id: int, error: ProviderError, lease: datetime) -> None:
         with self.context.db.session(write=True) as session:
             job = session.get(Job, job_id, with_for_update=True)
-            job = present(job)
+            if job is None or job.state != JobState.RUNNING or job.lease_until != lease:
+                return
             now = self.context.now()
             if error.code in ("konimbo_rejected", "konimbo_order_not_found"):
                 job.last_error = error.code
@@ -336,12 +560,7 @@ class StoreJobs:
             job = session.get(Job, job_id, with_for_update=True)
             if job is None:
                 raise ServiceError("job_not_found")
-            retryable = job.kind in (
-                JobKind.KONIMBO_STATUS,
-                JobKind.KONIMBO_NOTE,
-                JobKind.KONIMBO_FIND_SHIPMENT,
-            ) and job.state in (JobState.FAILED, JobState.UNCERTAIN)
-            if not retryable:
+            if not retryable_store_job(job):
                 raise ServiceError("job_not_retryable")
             dry_run = job.dry_run and context.store_dry_run
             if job.kind != JobKind.KONIMBO_FIND_SHIPMENT and not dry_run:
