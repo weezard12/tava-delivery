@@ -24,8 +24,8 @@ and teva-printer (labels). Start with `docs/architecture.md`; `README.md` lists 
   `shipments`, `printing`, `jobs`, `sync`, `stock`, `duplicates`, `aliases`, `overview`,
   `worker`), `container.py`, which wires them, `stores.py`: the three Konimbo modes (the mock
   store, safe mode, normal mode), each with its own database and services, and the one the
-  screens serve, and `confirmation.py`: normal mode's confirmation before a write to the real
-  store.
+  screens serve, `confirmation.py`: normal mode's confirmation before a write to the real
+  store, and `trial.py`: normal mode limited to chosen orders.
 - `src/teva_delivery/api/` - routers under `/api/v1` (`packing.py`, `office.py`, `events.py`,
   `logs.py`, `stock.py`), dependencies (sign-in), error handlers, the request-ID middleware.
 - `src/teva_delivery/cargo_check.py` - asks Cargo for one shipment's label with the API key
@@ -57,8 +57,12 @@ SQLite and PostgreSQL.
   Nothing writes to Konimbo or Cargo from a request handler.
 - **External writes are outbox jobs** (`jobs` table) written in the same transaction as their
   cause, with a fixed idempotency key, run by the worker. A Konimbo write is read back before it
-  is retried (the `[מחסן #…]` marker). A Cargo create or a label print whose answer was lost
-  becomes `uncertain` and is never repeated without a person.
+  is retried (the `[מחסן #…]` marker, first in the comment, which `completion.marked` cuts to
+  the length Konimbo keeps), and one Konimbo answered is never sent again. The worker reads the
+  order before a status write: it skips a status the order already has, stops when the order
+  left the warehouse's statuses (`order_left_scope`) and drops a job a newer write overtook
+  (`job_superseded`). A Cargo create or a label print whose answer was lost becomes `uncertain`
+  and is never repeated without a person.
 - **Only documented provider endpoints.** Konimbo API v1 and Cargo API v2 as `docs/konimbo.md`
   and `docs/cargo-and-labels.md` describe them. Do not add an endpoint without a source.
 - **Never a label of our own.** Labels are Cargo's PDF, checked by `label_matches` against the
@@ -75,7 +79,10 @@ SQLite and PostgreSQL.
   never chosen by itself, a choice made before safe mode existed never resumes it, its worker
   claims no job while another mode is on the screens (`Context.jobs_on_hold`), and a request
   that adds a store write calls `confirmation.require`, so it is rolled back until the person
-  confirms. Tests never call a live service.
+  confirms. A trial of normal mode (`services/trial.py`) limits it to chosen orders: anything
+  new that opens an order, writes a job, asks for a shipment or prints a label must call
+  `trial.require` or `Context.in_trial`, and the Konimbo client refuses the rest
+  (`guard_writes`). Tests never call a live service.
 - **Never log or expose sensitive content.** Logs carry request IDs, job and order IDs, codes and
   counts. Never customer names, phones, addresses, e-mails, tokens, cookies, label links, voice
   audio or provider error bodies. An exception is logged as its type and frames, never its text

@@ -71,9 +71,15 @@ the history of every order is kept.
   Konimbo order run in order.
 - **Read back before writing again.** A Konimbo write is marked as sent before it is sent;
   if the answer is lost, the next attempt reads the order and looks for the job's marker
-  (`[מחסן #…]`) before writing. A Cargo create that got no answer becomes *uncertain* and is
-  never retried by itself: a person checks Cargo and links the number or confirms it was not
-  created.
+  (`[מחסן #…]`, the first thing in the comment) before writing. A write Konimbo answered is
+  never sent a second time, whatever the read shows. A Cargo create that got no answer becomes
+  *uncertain* and is never retried by itself: a person checks Cargo and links the number or
+  confirms it was not created.
+- **Look before every write.** The worker reads the order just before a status write: an
+  order already in that status gets no second line (`unchanged`), an order that left the
+  statuses the warehouse works on is not written to (`order_left_scope`, for a person), and a
+  job overtaken by a newer write of the same order is dropped (`job_superseded`).
+  [konimbo.md](konimbo.md) has the rules.
 - **Labels.** Asked from Cargo with the API key alone (no customer code). The label link must
   be Cargo's (`https://api-v2.cargo.co.il/labels/…`, or `/storage/shipmentLabels/…` as Cargo's
   documentation shows) and name the shipment linked to this order (`shipment_<number>_…pdf`),
@@ -85,6 +91,10 @@ the history of every order is kept.
   and answers `409 store_write_unconfirmed` with what would change. The screen asks the person
   and sends the same request again. The gate is on the server, so no screen can skip it. In
   safe mode the client cannot write at all: its transport refuses everything but reads.
+- **A trial of normal mode.** Normal mode can be opened for up to ten chosen orders
+  (`services/trial.py`). Every other order is locked at five places, each enough by itself:
+  claiming and "next order", writing a job, shipments and labels, the worker, and the Konimbo
+  client, which refuses a write to an order outside the trial before it leaves the process.
 
 ## Live updates
 
