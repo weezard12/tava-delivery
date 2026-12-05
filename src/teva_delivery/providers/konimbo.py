@@ -258,16 +258,24 @@ def parse_product(data: dict[str, Any]) -> StoreProduct | None:
 
 def next_page(header: str | None) -> int | None:
     """The page number of rel="next" in an X-Pagination-Links header, if there is one."""
-    if not header:
-        return None
-    for part in header.split(","):
-        if 'rel="next"' not in part:
+    # The URL itself can contain commas, for example in the attributes parameter.
+    for link in re.finditer(r"<([^<>]+)>([^<]*)", header or ""):
+        relation = re.search(r';\s*rel\s*=\s*(?:"([^"]*)"|([^;,\s]+))', link[2])
+        if relation is None or "next" not in (relation[1] or relation[2] or "").split():
             continue
-        url = part.split(";", 1)[0].strip().strip("<>")
-        pages = parse_qs(urlsplit(url).query).get("page")
+        pages = parse_qs(urlsplit(link[1]).query).get("page")
         if pages and pages[0].isdigit():
             return int(pages[0])
     return None
+
+
+def _following_order_page(headers: httpx.Headers, page: int) -> int | None:
+    """Use Konimbo's reported total and page size even when a next link is missing."""
+    total = headers.get("x-pagination-total", "")
+    per_page = headers.get("x-pagination-per-page", "")
+    if total.isdigit() and per_page.isdigit() and 0 < page * int(per_page) < int(total):
+        return page + 1
+    return next_page(headers.get("x-pagination-links"))
 
 
 class RequestBudget:
@@ -532,7 +540,7 @@ class KonimboClient:
                     count += 1
                     if limit is not None and count >= limit:
                         return
-            page = next_page(response.headers.get("x-pagination-links")) if data else None
+            page = _following_order_page(response.headers, page) if data else None
 
     def get_order(self, order_id: str) -> StoreOrder:
         response = self._request(
