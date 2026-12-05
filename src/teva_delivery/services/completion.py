@@ -48,6 +48,7 @@ PURPOSE_TRANSMIT = "transmit"
 PURPOSE_INVENTORY = "inventory"
 PURPOSE_RESTORE = "restore"
 PURPOSE_NOTE = "note"
+PURPOSE_UNDO = "undo"
 PURPOSE_FIND = "find_shipment"
 # Every comment this service writes to Konimbo carries a marker that starts with this.
 OWN_MARKER = "[מחסן #"
@@ -118,6 +119,10 @@ def store_effect(purpose: str | None, order_id: str, title: str) -> StoreEffect:
         PURPOSE_INVENTORY: f'{order} תעבור בקונימבו לסטטוס "{title}", עם רשימת החסרים.',
         PURPOSE_RESTORE: f'{order} תחזור בקונימבו לסטטוס "{title}".',
         PURPOSE_NOTE: f"תיכתב הערה בהיסטוריה של {order} בקונימבו.",
+        PURPOSE_UNDO: (
+            f'אם ההזמנה לא השתנתה, {order} תחזור בקונימבו לסטטוס "{title}" '
+            "ותתווסף רשומת ביטול להיסטוריה."
+        ),
     }.get(purpose or "", f'{order} תעודכן בקונימבו ("{title}").')
     return StoreEffect(target="konimbo", order_id=order_id, text=text)
 
@@ -132,8 +137,10 @@ def store_job(
     title: str,
     comment: str,
     key: str,
+    actor: str,
     kind: JobKind = JobKind.KONIMBO_STATUS,
     delay: float = 0,
+    reverts_id: int | None = None,
 ) -> Job:
     """Record a Konimbo write. In normal mode a person must have confirmed it."""
     dry_run = context.store_dry_run
@@ -150,8 +157,10 @@ def store_job(
             "comment": f"{comment} {marker}".strip(),
             "marker": marker,
             "purpose": purpose,
+            "actor": actor,
             # A title that is one of the store's order states moves the order to that state.
             "changes_state": kind is JobKind.KONIMBO_STATUS,
+            **({"reverts_id": reverts_id} if reverts_id is not None else {}),
         },
         now=context.now(),
         max_attempts=context.settings.job_max_attempts,
@@ -207,10 +216,10 @@ class Completion:
 
     # Steps started by packing.
 
-    def on_claim(self, session: Session, fulfillment: Fulfillment) -> None:
+    def on_claim(self, session: Session, fulfillment: Fulfillment, *, actor: str) -> None:
         """Packing started: tell Konimbo, and send to Cargo now if that is the setting."""
         config = self.context.config()
-        if self._transmit_now(session, fulfillment, config, "claim"):
+        if self._transmit_now(session, fulfillment, config, "claim", actor=actor):
             # The transmit status also tells the office the warehouse has the order.
             fulfillment.preparing_sent = True
             return
@@ -224,11 +233,18 @@ class Completion:
                 title=config.status_preparing,
                 comment="המחסן התחיל לארוז את ההזמנה.",
                 key=f"preparing:{fulfillment.id}",
+                actor=actor,
             )
             fulfillment.preparing_sent = True
 
     def _transmit_now(
-        self, session: Session, fulfillment: Fulfillment, config: WarehouseConfig, moment: str
+        self,
+        session: Session,
+        fulfillment: Fulfillment,
+        config: WarehouseConfig,
+        moment: str,
+        *,
+        actor: str,
     ) -> bool:
         title = config.transmit_status
         if (
@@ -249,6 +265,7 @@ class Completion:
             title=title,
             comment="נשלח ל-Cargo מהמחסן.",
             key=f"transmit:{fulfillment.id}",
+            actor=actor,
         )
         return True
 
@@ -330,6 +347,7 @@ class Completion:
                 title=config.status_awaiting_pickup,
                 comment=comment,
                 key=f"pickup:{fulfillment.id}:{order.id}",
+                actor=fulfillment.packed_by or SYSTEM_ACTOR,
             )
             started = True
         if started:
@@ -384,7 +402,13 @@ class Completion:
             transmit = jobs_with(session, fulfillment.id, PURPOSE_TRANSMIT)
             started = False
             if not transmit:
-                started = self._transmit_now(session, fulfillment, config, "complete")
+                started = self._transmit_now(
+                    session,
+                    fulfillment,
+                    config,
+                    "complete",
+                    actor=fulfillment.packed_by or SYSTEM_ACTOR,
+                )
                 transmit = jobs_with(session, fulfillment.id, PURPOSE_TRANSMIT)
             last = transmit[-1] if transmit else None
             if last is not None and last.state != JobState.SUCCEEDED:

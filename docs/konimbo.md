@@ -76,6 +76,23 @@ store knows changes the order's state; any other title only adds a line to its h
   reads the order and looks for the marker, so a write whose answer was lost is not repeated.
 - Writes to one order run in order, one at a time.
 
+## Packing history
+
+The admin's packing history (`/warehouse/history`) reads the warehouse's saved packages and
+Konimbo write jobs, including queued and simulated work and attempts whose result is unknown.
+The mode picker on this page selects which database to view. Real write records are available
+for review while safe mode is active.
+
+Before sending a status update, the worker reads the order from Konimbo and saves the previous
+status and a fingerprint of its history. Undo can restore the latest eligible status once an
+admin confirms it in normal mode. The worker reads the order again and checks the current
+status and history before appending the restoration. Konimbo has no conditional status write,
+so an edit made between that read and write can still race with the restoration.
+
+Konimbo's history is append-only. Undo covers status restoration and records its own entry.
+Updates without a verified previous state, and updates associated with a shipment or label,
+require manual review. Older jobs remain visible with the information available at the time.
+
 ## The import
 
 Every `sync_interval_seconds` (default 120), when the request budget has room for it, the

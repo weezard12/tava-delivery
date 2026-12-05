@@ -270,5 +270,6 @@ class Duplicates:
                     title=config.note_title,
                     comment="המחסן סימן את ההזמנה ככפולה ולא יארוז אותה. ביטול וזיכוי במשרד.",
                     key=f"duplicate:{fulfillment.id}:{order_id}",
+                    actor=actor.id,
                 )
             changed(session, self.context.events, fulfillment, now)
