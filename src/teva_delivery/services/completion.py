@@ -32,7 +32,7 @@ from ..domain.enums import (
     ShipmentState,
     ShippingProfile,
 )
-from ..domain.errors import message_for
+from ..domain.errors import ServiceError, message_for
 from ..domain.identity import SYSTEM_ACTOR
 from ..domain.ports import StoreOrder
 from ..persistence.models import Fulfillment, Job, Order, PrintJob, Shipment
@@ -52,11 +52,31 @@ PURPOSE_UNDO = "undo"
 PURPOSE_FIND = "find_shipment"
 # Every comment this service writes to Konimbo carries a marker that starts with this.
 OWN_MARKER = "[מחסן #"
+# The longest comment the service sends. Konimbo documents no limit for a status comment, so
+# the marker leads the comment: wherever the store cuts it, the marker is still read back.
+COMMENT_LIMIT = 500
+# The purposes whose whole point is the order's status: when the order is in that status
+# already, there is nothing to write. (A missing report also carries the list of what is
+# missing, and an undo has its own checks.)
+SETTLED_BY_STATUS = frozenset(
+    {PURPOSE_PREPARING, PURPOSE_TRANSMIT, PURPOSE_PICKUP, PURPOSE_RESTORE}
+)
 
 
 def marker_for(key: str) -> str:
     """A short tag written into the Konimbo comment, so a retry can see the first one landed."""
     return f"{OWN_MARKER}{hashlib.sha256(key.encode()).hexdigest()[:10]}]"
+
+
+def marked(marker: str, text: str) -> str:
+    """A comment as it is sent to Konimbo: the marker first, then the text, cut to a length
+    the store surely keeps. A marker at the end of a long comment could be cut off, and the
+    write would then look as if it never landed and be sent again."""
+    room = COMMENT_LIMIT - len(marker) - 1
+    text = text.strip()
+    if len(text) > room:
+        text = text[: room - 1].rstrip() + "…"
+    return f"{marker} {text}".strip()
 
 
 def store_numbers(
@@ -142,7 +162,10 @@ def store_job(
     delay: float = 0,
     reverts_id: int | None = None,
 ) -> Job:
-    """Record a Konimbo write. In normal mode a person must have confirmed it."""
+    """Record a Konimbo write. In normal mode a person must have confirmed it, and during a
+    trial only the trial's orders are written to (``services/trial.py``)."""
+    if not context.in_trial([order_id]):
+        raise ServiceError("trial_other_order")
     dry_run = context.store_dry_run
     if not dry_run and find_job(session, key) is None:
         require(session, context, [store_effect(purpose, order_id, title)])
@@ -154,7 +177,7 @@ def store_job(
         {
             "order_id": order_id,
             "title": title,
-            "comment": f"{comment} {marker}".strip(),
+            "comment": marked(marker, comment),
             "marker": marker,
             "purpose": purpose,
             "actor": actor,

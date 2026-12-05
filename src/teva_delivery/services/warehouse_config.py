@@ -318,6 +318,17 @@ class WarehouseConfig(BaseModel):
             if status and status != self.status_awaiting_pickup
         )
 
+    def holds(
+        self, status: str | None, shipping_title: str | None, payment_status: str | None
+    ) -> bool:
+        """Whether an order in Konimbo is the warehouse's to work on: in one of the office's
+        stages, or in a status the service itself set while packing it. One the office
+        cancelled, or whose payment no longer qualifies for its stage, is not."""
+        return (
+            self.stage_of(status, shipping_title, payment_status) is not None
+            or status in self.own_statuses
+        )
+
     def shipment_numbers(self, text: str) -> list[str]:
         return [match.group(1) for match in re.finditer(self.shipment_number_pattern, text)]
 

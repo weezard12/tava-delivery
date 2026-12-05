@@ -36,6 +36,7 @@ from ..persistence.models import (
     Shipment,
 )
 from ..providers.product_images import Picture
+from . import trial
 from .completion import Completion, latest_shipment, prints_for
 from .context import Context
 from .jobs import retryable_store_job
@@ -260,6 +261,7 @@ class Presenter:
             review_reason=fulfillment.review_reason,
             skip_reason=fulfillment.skip_reason,
             problem=problem or fulfillment.upstream_warning,
+            locked=not trial.covers(self.context, fulfillment),
         )
 
     # Pieces.

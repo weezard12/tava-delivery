@@ -72,9 +72,26 @@ store knows changes the order's state; any other title only adds a line to its h
   - *Warehouse note* (`הערת מחסן`): a title that must **not** be one of the store's statuses,
     so appending it only adds a line to the history. Skip reasons and missing items are written
     as its comment.
-- Every comment the service writes ends with a short tag made from the job's key (`[מחסן #…]`). A retried write first
-  reads the order and looks for the marker, so a write whose answer was lost is not repeated.
+- Every comment the service writes starts with a short tag made from the job's key
+  (`[מחסן #…]`), and is cut to 500 characters, so a long note can never push the tag out of
+  what Konimbo keeps. A retried write first reads the order and looks for the tag, so a write
+  whose answer was lost is not repeated.
 - Writes to one order run in order, one at a time.
+- **What a write is checked against** (`services/jobs.py`). The worker reads the order just
+  before each write, and:
+  - *Already there.* An order that already has the status a job would set (the office set it,
+    or an earlier job did) gets no second line: the job ends as `unchanged`, is left out of
+    the write history and is not something to undo.
+  - *Answered once.* Once Konimbo answered a write, the job never sends it again, even when the
+    tag cannot be read back. It ends as done when the order has the status, and as
+    `konimbo_unverified` for a person when it does not.
+  - *Left the warehouse's hands.* A status job is not sent when the order is no longer in a
+    status the warehouse works on (the office cancelled it, or sent it another way): the job
+    fails with `order_left_scope` and the package is flagged for review. A person can still
+    send it from the office screen, after a confirmation that says so.
+  - *Overtaken.* A job is not sent, and cannot be retried, when a newer write of the same
+    order already went through (`job_superseded`): an old "preparing" must not land on top of
+    "awaiting pickup".
 
 ## Packing history
 
@@ -92,6 +109,12 @@ so an edit made between that read and write can still race with the restoration.
 Konimbo's history is append-only. Undo covers status restoration and records its own entry.
 Updates without a verified previous state, and updates associated with a shipment or label,
 require manual review. Older jobs remain visible with the information available at the time.
+
+Undo puts back the order's status in Konimbo and nothing else: the package keeps its packing
+state in the warehouse database, a shipment Konimbo already sent to Cargo is not cancelled,
+and a printed label stays printed. A write is offered for undo only when its tag was read back
+from the order, so the history the fingerprint describes is known to be the one the write
+left.
 
 ## The import
 
@@ -224,12 +247,33 @@ orders, jobs and warehouse settings never meet.
   does by itself does not ask again: the follow-up jobs of a confirmed action, and an order
   left unfinished for 30 minutes with items missing.
 
+- **A trial of normal mode.** Normal mode can be opened for chosen orders only: up to ten
+  order numbers, given with the choice (`PUT /api/v1/store` with `store: "konimbo"` and
+  `trial_orders`). While the trial lasts every other order is locked. It is shown in the queue
+  (`locked`, after the trial's packages, and not counted as ready) but cannot be opened, packed, linked to a shipment or have a label printed
+  (`trial_other_order`); "next order" gives only the trial's packages; a package holding two
+  orders needs both in the trial; and no job of another order is claimed or sent, the ones
+  that were already waiting in normal mode's database included. The limit is checked where
+  work begins (`Work`), where a job is written (`completion.store_job`), where a shipment or a
+  label is asked for, in the worker, and last in the Konimbo client itself, which refuses a
+  status write to any other order before it leaves the process. Reads are not limited: the
+  import goes on as usual. An order left open by someone when the trial began is paused
+  without a write. `GET /api/v1/info` answers `trial` with each trial order and how far its
+  package got. The trial ends when an admin chooses a mode again: normal mode without
+  `trial_orders` is normal mode for every order. Its choice answers `waiting_writes`, the
+  number of writes that wait in normal mode's database and would then be sent (each is still
+  checked against the order first, as above).
+
 **Choosing.** With no choice recorded, the screens serve the safest mode that runs: safe mode,
 then the mock store, never normal mode while another one runs. The choice is kept in normal
 mode's database, the switch is audited, and every open screen refetches at once; a restart
 keeps it. A choice that cannot be honoured falls back to the safest mode, and the fallback is
 recorded: its mode is gone, it was made before safe mode existed (when "konimbo" meant Konimbo
-without writes), or it was made while safe mode did not run and now it does. A mode whose
+without writes), or it was made while safe mode did not run and now it does. A trial is
+recorded as a value of its own (`"store": "trial"` with its orders), so a restart keeps the
+trial, a record whose orders cannot be read falls back to the safest mode, and a version of
+the service from before the trial existed reads it as an unknown mode and falls back too:
+none of them can turn a trial into normal mode for every order. A mode whose
 database is missing or
 unreachable is left out and shown as unavailable (`database_unavailable`); the others start.
 Only the mode on the screens imports: safe and normal mode share one API key, whose request

@@ -54,7 +54,8 @@ Live mode has three modes, and an admin switches the screens between them: the m
 store (`python -m teva_delivery.mock_konimbo serve`, `TEVA_KONIMBO_MOCK_URL`) with invented
 orders and no API key; safe mode, the real Konimbo read only, whose writes are kept in a
 database of its own and never sent (`TEVA_KONIMBO_TOKEN`, the default); and normal mode, which
-writes to the real store after the person confirms each write. "The three modes" in
+writes to the real store after the person confirms each write, and can first be opened as a
+trial for a few chosen orders while every other order stays locked. "The three modes" in
 [docs/konimbo.md](docs/konimbo.md) explains them.
 
 ## Documentation

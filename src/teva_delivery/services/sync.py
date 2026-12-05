@@ -746,11 +746,7 @@ class Sync:
                     gone.add(order_id)
                     continue
                 break
-            if (
-                config.stage_of(order.status_title, order.shipping_title, order.payment_status)
-                is not None
-                or order.status_title in config.own_statuses
-            ):
+            if config.holds(order.status_title, order.shipping_title, order.payment_status):
                 found[order.id] = order
             else:
                 gone.add(order_id)

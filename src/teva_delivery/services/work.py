@@ -29,7 +29,9 @@ from ..domain.errors import ServiceError
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
 from ..persistence.models import Fulfillment, Order, SyncRun, WorkSession
+from . import trial
 from .completion import PURPOSE_INVENTORY, PURPOSE_RESTORE, Completion, jobs_with, store_job
+from .confirmation import StoreWriteUnconfirmed, asked_separately
 from .context import Context
 from .packing import ActionInput, Packing, amount
 from .presenter import Presenter, active_lines, line_facts, progress_of
@@ -227,6 +229,8 @@ class Work:
             return
         if state is FulfillmentState.CANCELLED:
             raise ServiceError("invalid_state")
+        # Normal mode on trial: only the trial's package is opened for packing.
+        trial.require(self.context, fulfillment)
         if held_by_other(fulfillment, actor.id, now):
             raise ServiceError("fulfillment_locked")
         if state is not FulfillmentState.PACKING:
@@ -251,12 +255,17 @@ class Work:
             return
         now = self.context.now()
         lines = active_lines(fulfillment)
-        if any(line.missing for line in lines):
+        missing = any(line.missing for line in lines)
+        if missing and trial.covers(self.context, fulfillment):
             self._to_awaiting_inventory(session, actor, fulfillment)
         else:
+            # Also an order outside a trial that began while it was open: it is paused with
+            # what was reported, and Konimbo is told nothing until the trial ends.
             progress = progress_of(fulfillment)
-            touched = progress.units_confirmed > 0 or any(
-                note.confirmed_at for note in fulfillment.notes
+            touched = (
+                missing
+                or progress.units_confirmed > 0
+                or any(note.confirmed_at for note in fulfillment.notes)
             )
             target = FulfillmentState.PAUSED if touched else FulfillmentState.READY
             move(session, fulfillment, target, actor=actor.id, now=now, reason="left")
@@ -332,6 +341,7 @@ class Work:
                     and fulfillment.state in (FulfillmentState.READY, FulfillmentState.PAUSED)
                     and any(order.in_scope for order in fulfillment.orders)
                     and not held_by_other(fulfillment, actor.id, now)
+                    and trial.covers(self.context, fulfillment)
                 ):
                     return fulfillment
             return None
@@ -349,6 +359,10 @@ class Work:
             query = query.where(Fulfillment.category == row.category)
         if row.current_id is not None:
             query = query.where(Fulfillment.id != row.current_id)
+        on_trial = self.context.trial_orders
+        if on_trial is not None:
+            # The trial's package only, wherever it stands in the queue.
+            query = query.where(Fulfillment.orders.any(Order.id.in_(on_trial)))
         ids = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
         for fulfillment_id in ids:
             fulfillment = session.scalars(
@@ -360,7 +374,11 @@ class Work:
                 .with_for_update(skip_locked=True)
                 .execution_options(populate_existing=True)
             ).first()
-            if fulfillment is not None and not held_by_other(fulfillment, actor.id, now):
+            if (
+                fulfillment is not None
+                and not held_by_other(fulfillment, actor.id, now)
+                and trial.covers(self.context, fulfillment)
+            ):
                 return fulfillment
         return None
 
@@ -378,6 +396,8 @@ class Work:
                 if fulfillment.state == FulfillmentState.PACKING and held_by_other(
                     fulfillment, actor.id, context.now()
                 ):
+                    continue
+                if fulfillment.state not in VIEW_ONLY and not trial.covers(context, fulfillment):
                     continue
                 current = row.current_id
                 if current is not None:
@@ -532,21 +552,22 @@ class Work:
                 Fulfillment.state.in_(list(LISTED)),
                 Fulfillment.orders.any(Order.in_scope.is_(True)),
             )
-            by_stage_and_state = {
-                (stage, state): count
-                for stage, state, count in session.execute(
-                    select(Fulfillment.category, Fulfillment.state, func.count(Fulfillment.id))
-                    .where(*visible)
-                    .group_by(Fulfillment.category, Fulfillment.state)
-                )
-            }
+            by_stage_and_state = self._counted(session, *visible)
+            # During a trial of normal mode only its packages can be packed: they are what
+            # "ready" counts, and they lead the list, where an admin looks for them.
+            on_trial = trial.packages(self.context, session)
+            workable = (
+                by_stage_and_state
+                if on_trial is None
+                else self._counted(session, *visible, Fulfillment.id.in_(on_trial))
+            )
             counts = [
                 QueueCount(
                     category=stage,
                     label=CATEGORY_LABELS[stage],
-                    ready=by_stage_and_state.get((stage, FulfillmentState.READY), 0),
+                    ready=workable.get((stage, FulfillmentState.READY), 0),
                     in_progress=sum(
-                        by_stage_and_state.get((stage, state), 0)
+                        workable.get((stage, state), 0)
                         for state in (
                             FulfillmentState.PACKING,
                             FulfillmentState.PAUSED,
@@ -566,7 +587,10 @@ class Work:
                 query = query.where(or_(Fulfillment.category == category, waiting))
             elif category is not None:
                 query = query.where(Fulfillment.category == category, ~waiting)
-            rows = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
+            order = _queue_order()
+            if on_trial is not None:
+                order = (case((Fulfillment.id.in_(on_trial), 0), else_=1), *order)
+            rows = session.scalars(query.order_by(*order).limit(QUEUE_LIMIT)).all()
             return QueueView(
                 counts=counts,
                 awaiting_inventory=sum(
@@ -583,6 +607,18 @@ class Work:
                 konimbo=self._konimbo_counts(session),
                 items=[self.presenter.queue_item(item, actor) for item in rows],
             )
+
+    @staticmethod
+    def _counted(session: Session, *where: ColumnElement[bool]) -> dict[tuple[str, str], int]:
+        """How many packages each stage has in each state."""
+        return {
+            (stage, state): count
+            for stage, state, count in session.execute(
+                select(Fulfillment.category, Fulfillment.state, func.count(Fulfillment.id))
+                .where(*where)
+                .group_by(Fulfillment.category, Fulfillment.state)
+            )
+        }
 
     def _konimbo_counts(self, session: Session) -> KonimboQueueCounts | None:
         if self.context.store_kind not in ("safe", "konimbo"):
@@ -670,6 +706,7 @@ class Work:
             ).all()
             for fulfillment in rows:
                 holder = Principal(fulfillment.assigned_to or "system")
+                # ``_leave`` pauses a package outside a trial without telling Konimbo.
                 self._leave(session, holder, fulfillment)
                 paused += 1
         return paused
@@ -716,8 +753,15 @@ class Work:
         result = self.packing.execute(actor, fulfillment_id, request)
         if request.action is Action.COMPLETE_ORDER and auto_next:
             try:
-                view = self.next(actor)
-            except ServiceError:
+                # Opening the next order can write to the store too (packing started). The
+                # person confirmed the completion, not that: it is asked about on its own.
+                with asked_separately():
+                    view = self.next(actor)
+            except StoreWriteUnconfirmed:
+                result.speech += ' אמרו "הזמנה הבאה" כדי להמשיך.'
+            except ServiceError as error:
+                if error.code != "no_next_order":
+                    raise
                 result.speech += " אין עוד הזמנות בתור."
             else:
                 result.navigated_to = view.fulfillment.id if view.fulfillment else None

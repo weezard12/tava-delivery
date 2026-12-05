@@ -40,6 +40,7 @@ from ..domain.errors import ProviderError, ServiceError
 from ..domain.identity import SYSTEM_ACTOR, Principal
 from ..domain.ports import PostalAddress, ShipmentRequest, ShipmentStatus
 from ..persistence.models import Fulfillment, Job, Shipment
+from . import trial
 from .completion import Completion, latest_shipment, primary_order, store_numbers
 from .confirmation import StoreEffect, require
 from .context import Context
@@ -58,6 +59,7 @@ def request_shipment(
     session: Session, context: Context, fulfillment: Fulfillment, *, actor: str
 ) -> Shipment:
     """Record a new shipment attempt and queue the request to Cargo."""
+    trial.require(context, fulfillment)
     if fulfillment.shipping_profile == ShippingProfile.NONE:
         raise ServiceError("shipment_not_required")
     if context.config().shipment_source != "cargo":
@@ -455,6 +457,7 @@ class Shipments:
             raise ServiceError("shipment_number_invalid")
         with context.db.session() as session:
             fulfillment = get_fulfillment(session, fulfillment_id)
+            trial.require(context, fulfillment)
             if fulfillment.shipping_profile == ShippingProfile.NONE:
                 raise ServiceError("shipment_not_required")
             if fulfillment.state == FulfillmentState.CANCELLED:
@@ -578,6 +581,7 @@ class Shipments:
         context = self.context
         with context.db.session(write=True) as session:
             fulfillment = get_fulfillment(session, fulfillment_id, lock=True)
+            trial.require(context, fulfillment)
             current = latest_shipment(session, fulfillment_id)
             if current is None or current.state != ShipmentState.UNCERTAIN:
                 raise ServiceError("invalid_state")

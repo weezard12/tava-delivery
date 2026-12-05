@@ -108,10 +108,16 @@ Each step can be checked on the screen before the next one.
    codes and the sender's address are only for the `cargo` source. Set
    `TEVA_PRINTER_URL=http://teva-printer:8000` and choose the label printer on the settings
    screen. Link a real shipment by hand on a test order and print its label.
-7. **Normal mode.** Only after the mock store and safe mode worked: choose normal mode on the
-   settings screen and choose the status names again (each mode keeps its own settings). Pack one real order end to end, confirming each write the screen asks
-   about, and check in Konimbo that the transmit status, the Cargo shipment and awaiting pickup
-   appear. Only with the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
+7. **Normal mode, one order first.** Only after the mock store and safe mode worked. On the
+   settings screen choose *a trial of normal mode* and give the number of one real order (up
+   to ten): every other order is locked, on the screens and in the service, until an admin
+   chooses a mode again. Choose the status names again (each mode keeps its own settings).
+   Pack that order end to end, confirming each write the screen asks about, and check in
+   Konimbo's admin that its history has the transmit status, the Cargo shipment and awaiting
+   pickup, each line starting with `[מחסן #…]`, and that no other order changed. The packing
+   history (`/warehouse/history`) lists the same writes. Then choose normal mode for every
+   order; the screen says how many earlier writes are waiting to be sent, if any. Only with
+   the `cargo` shipment source: `TEVA_CARGO_WRITES=true`.
    **Konimbo creates the shipments** (the warehouse's flow since 2026-12-05): `bash
    deploy/setup-cargo.sh` on the Docker server asks for Cargo's API key (not shown), checks it
    against a real shipment's label, stores `RUNTIME_ENV` and deploys, then says what to choose
@@ -189,9 +195,9 @@ By hand:
 
    Deploy. The settings screen lists Konimbo and the mock store apart, with a switch for
    admins; the mock store's queue fills with the test orders within a minute.
-3. **Switching.** On the settings screen an admin chooses the mock store, safe mode or normal
-   mode. Every warehouse screen says which one it serves, and shows a notice while it is not
-   normal mode.
+3. **Switching.** On the settings screen an admin chooses the mock store, safe mode, a trial
+   of normal mode (chosen orders only) or normal mode. Every warehouse screen says which one
+   it serves, and shows a notice while it is not normal mode for every order.
 4. **Starting over.** In mock mode, the settings screen has "התחלה מחדש של החנות המדומה" for
    admins: how many orders of each category, products and units per order, notes, duplicates
    and a seed (`docs/konimbo.md`). It throws the mock store's orders away, makes the new ones,
@@ -207,7 +213,10 @@ By hand:
 ## Day to day
 
 - **Jobs.** A Konimbo write or a shipment lookup that failed is shown on its order; an admin
-  can retry it (`POST /api/v1/jobs/{id}/retry`) after checking the order in Konimbo.
+  can retry it (`POST /api/v1/jobs/{id}/retry`) after checking the order in Konimbo. A write
+  that stopped because the office moved the order elsewhere (`order_left_scope`) is sent only
+  after a confirmation that says so, and one overtaken by a newer write (`job_superseded`)
+  cannot be retried.
 - **Uncertain things.** An uncertain Cargo shipment or label print is never repeated by itself.
   Check Cargo or the printer, then link the shipment, confirm it was not created, or reprint.
 - **Import.** `GET /api/v1/sync` shows the last runs and the Konimbo requests left;
