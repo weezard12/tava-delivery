@@ -117,7 +117,7 @@ class StoreWrite(BaseModel):
     before_status: str | None
     observed_status: str | None
     state: JobState
-    delivery: Literal["simulated", "confirmed", "attempted", "not_sent"]
+    delivery: Literal["confirmed", "attempted"]
     send_attempts: int | None
     created_at: datetime
     first_sent_at: datetime | None
@@ -223,7 +223,12 @@ def writes(
     context: Context, *, before: int | None, order_id: str | None, fulfillment_id: int | None
 ) -> HistoryPage[StoreWrite]:
     with context.db.session() as session:
-        query = select(Job).where(Job.kind.in_(STORE_WRITES))
+        # Older successful writes can be shown even if they lack send-attempt metadata.
+        query = select(Job).where(
+            Job.kind.in_(STORE_WRITES),
+            Job.dry_run.is_(False),
+            Job.payload["sent"].as_boolean().is_(True) | (Job.state == JobState.SUCCEEDED),
+        )
         if before is not None:
             query = query.where(Job.id < before)
         if order_id is not None:
@@ -250,10 +255,8 @@ def writes(
             reverts_id = payload.get("reverts_id")
             reversal = reversals.get(f"undo:{job.id}")
             blocked = None
-            delivery: Literal["simulated", "confirmed", "attempted", "not_sent"]
-            if job.dry_run:
-                delivery = "simulated"
-            elif (
+            delivery: Literal["confirmed", "attempted"] = "attempted"
+            if (
                 result.get("write_confirmed")
                 or job.state == JobState.SUCCEEDED
                 or (job.last_error == "konimbo_status_unknown" and result)
@@ -261,10 +264,6 @@ def writes(
                 delivery = "confirmed"
                 if reverts_id is None and reversal is None:
                     blocked = undo_block(session, context, job)
-            elif payload.get("sent"):
-                delivery = "attempted"
-            else:
-                delivery = "not_sent"
             entries.append(
                 StoreWrite(
                     id=job.id,

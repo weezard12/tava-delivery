@@ -22,6 +22,7 @@ from teva_delivery.providers.demo import HOME
 from teva_delivery.providers.konimbo import KonimboClient
 from teva_delivery.providers.mock_admin import MockStoreAdmin
 from teva_delivery.services.context import Providers
+from teva_delivery.services.records import enqueue
 
 from ..support import (
     ADMIN_TOKEN,
@@ -618,19 +619,33 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
         order_id, fulfillment_id = work["orders"][0]["id"], work["id"]
 
         def writes() -> list[dict[str, Any]]:
+            requests_before = list(setup.konimbo_requests)
             response = client.get(
                 "/api/v1/history/writes",
                 params={"order_id": order_id, "store": "konimbo"},
                 headers=admin,
             )
             assert response.status_code == 200
+            assert setup.konimbo_requests == requests_before
             return list(response.json()["entries"])
 
         assert client.get("/api/v1/history/writes", headers=headers()).status_code == 403
         assert client.get("/api/v1/history/packages", headers=headers()).status_code == 403
-        [queued] = writes()
-        assert queued["delivery"] == "not_sent"
+        assert writes() == []
         primary.worker.drain()
+        # Even a successful Konimbo read job belongs outside the write audit.
+        with primary.context.db.session(write=True) as session:
+            read_job = enqueue(
+                session,
+                JobKind.KONIMBO_FIND_SHIPMENT,
+                "history-test:find-shipment",
+                {"order_id": order_id},
+                order_id=order_id,
+                fulfillment_id=fulfillment_id,
+                now=setup.clock(),
+                max_attempts=1,
+            )
+            read_job.state = JobState.SUCCEEDED
         [original] = writes()
         assert original["delivery"] == "confirmed"
         assert original["before_status"] == "הזמנה חדשה"
@@ -658,7 +673,10 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
             client.post(undo_path, json=body, headers=confirmed).json()["code"] == "store_switched"
         )
         assert primary.worker.drain() == 0
-        assert writes()[0]["id"] == undo_id
+        [waiting] = writes()
+        assert waiting["id"] == original["id"] and waiting["undo_id"] == undo_id
+        assert waiting["undo_state"] == "pending"
+        requests_before = list(setup.konimbo_requests)
         response = client.get(
             "/api/v1/history/packages",
             params={"store": "konimbo", "order_id": order_id},
@@ -674,6 +692,7 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
         ).json()
         assert [event["kind"] for event in detail["events"]["entries"]] == ["claimed"]
         assert detail["transitions"][0]["to_state"] == "packing"
+        assert setup.konimbo_requests == requests_before
 
         if office_changed_history:
             # Even an office note that leaves the status title the same invalidates the snapshot.
@@ -689,16 +708,15 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
             )
         assert switch(client, "konimbo")[0] == 200
         primary.worker.drain()
-        reversal, original = writes()
-        assert reversal["reverts_id"] == original["id"]
-        assert original["undo_id"] == undo_id
+        entries = writes()
         provider_order = setup.konimbo.order(order_id)
         assert provider_order is not None
         puts = setup.konimbo_requests.count(f"PUT /v1/orders/{order_id}")
         if office_changed_history:
+            [original] = entries
             assert (puts, provider_order["status_option_title"]) == (1, "בהכנה במחסן")
-            assert reversal["state"] == original["undo_state"] == "failed"
-            assert reversal["delivery"] == "not_sent" and reversal["error_message"]
+            assert original["undo_id"] == undo_id
+            assert original["undo_state"] == "failed" and original["undo_error"]
             assert (
                 client.post(
                     f"/api/v1/jobs/{undo_id}/retry",
@@ -707,7 +725,9 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
                 == "job_not_retryable"
             )
         else:
+            reversal, original = entries
             assert (puts, provider_order["status_option_title"]) == (2, "הזמנה חדשה")
+            assert reversal["reverts_id"] == original["id"] and original["undo_id"] == undo_id
             assert reversal["state"] == original["undo_state"] == "succeeded"
             assert reversal["delivery"] == "confirmed"
         with primary.context.db.session() as session:
@@ -721,3 +741,22 @@ def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) 
             if office_changed_history
             else ["konimbo.undo_requested", "konimbo.undo_applied"]
         )
+
+
+def test_safe_mode_simulation_stays_out_of_the_write_audit(setup: Setup) -> None:
+    app = setup.app(konimbo_status_preparing="בהכנה במחסן")
+    with TestClient(app) as client:
+        safe = stores_of(app).safe
+        assert safe is not None
+        safe.sync.run()
+        admin = headers(ADMIN_TOKEN)
+        assert client.post("/api/v1/work/next", headers=admin).status_code == 200
+        assert safe.worker.drain() == 1
+        with safe.context.db.session() as session:
+            simulated = session.scalars(select(Job)).one()
+            assert simulated.dry_run and simulated.state == JobState.SUCCEEDED
+        requests_before = list(setup.konimbo_requests)
+        response = client.get("/api/v1/history/writes", headers=admin)
+        assert response.status_code == 200
+        assert response.json() == {"store": "safe", "entries": [], "next_before": None}
+        assert setup.konimbo_requests == requests_before
