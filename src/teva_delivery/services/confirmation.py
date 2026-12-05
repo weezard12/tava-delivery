@@ -77,6 +77,21 @@ def follow_up() -> Iterator[None]:
         _scope.reset(token)
 
 
+@contextmanager
+def asked_separately() -> Iterator[None]:
+    """What runs inside is more than the person confirmed (the next order opening after a
+    completion): within a request its writes are refused until they are asked about on their
+    own, whatever the request confirmed."""
+    if _scope.get() is None:
+        yield
+        return
+    token = _scope.set(RequestScope(confirmed=False))
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
 def needs_confirmation(context: Context) -> bool:
     """Whether a write recorded now must first be confirmed by the person asking."""
     if not context.confirms_store_writes:

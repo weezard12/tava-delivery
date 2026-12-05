@@ -228,6 +228,8 @@ def writes(
             Job.kind.in_(STORE_WRITES),
             Job.dry_run.is_(False),
             Job.payload["sent"].as_boolean().is_(True) | (Job.state == JobState.SUCCEEDED),
+            # The order was in the status already and nothing was sent: not a write.
+            Job.result["unchanged"].as_boolean().is_not(True),
         )
         if before is not None:
             query = query.where(Job.id < before)

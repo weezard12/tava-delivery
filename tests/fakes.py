@@ -1,5 +1,6 @@
 """Providers that misbehave on purpose, built on the demo ones."""
 
+import re
 from typing import Any
 
 from teva_delivery.domain.errors import ProviderError
@@ -17,19 +18,42 @@ from teva_delivery.providers.demo import DemoCarrier, DemoPrinter, DemoStore
 
 
 class FlakyStore(DemoStore):
-    """Konimbo with a lost answer, ignored statuses and no Cargo integration, on request."""
+    """Konimbo with a lost answer, ignored or refused statuses, comments it cuts short or
+    keeps without the service's marker, and no Cargo integration, on request."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.writes: list[tuple[str, str]] = []
+        self.comments: list[str] = []
         self.lose_next_answer = False
         self.ignored_titles: set[str] = set()
+        self.refused_titles: set[str] = set()
         self.extra_comments: list[str] = []
+        # The store keeps only this much of a comment (a short database column).
+        self.comment_limit: int | None = None
+        # The store keeps a comment without the warehouse's marker (it cannot be read back).
+        self.unmarked = False
+        self.reads: list[str] = []
+        self.failing_reads = 0
+
+    def get_order(self, order_id: str) -> StoreOrder:
+        self.reads.append(order_id)
+        if self.failing_reads:
+            self.failing_reads -= 1
+            raise ProviderError("konimbo_unavailable", retryable=True, sent=False)
+        return super().get_order(order_id)
 
     def append_status(
         self, order_id: str, *, title: str, comment: str, username: str
     ) -> StoreOrder:
+        if title in self.refused_titles:
+            raise ProviderError("konimbo_rejected", sent=True)
         self.writes.append((order_id, title))
+        self.comments.append(comment)
+        if self.unmarked:
+            comment = re.sub(r"\[מחסן #[0-9a-f]+\]", "", comment).strip()
+        if self.comment_limit is not None:
+            comment = comment[: self.comment_limit]
         if title in self.ignored_titles:
             # Konimbo records an unknown title as history only.
             before = self.get_order(order_id).status_title

@@ -30,6 +30,7 @@ from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
 from ..persistence.models import Fulfillment, Order, SyncRun, WorkSession
 from .completion import PURPOSE_INVENTORY, PURPOSE_RESTORE, Completion, jobs_with, store_job
+from .confirmation import StoreWriteUnconfirmed, asked_separately
 from .context import Context
 from .packing import ActionInput, Packing, amount
 from .presenter import Presenter, active_lines, line_facts, progress_of
@@ -716,8 +717,15 @@ class Work:
         result = self.packing.execute(actor, fulfillment_id, request)
         if request.action is Action.COMPLETE_ORDER and auto_next:
             try:
-                view = self.next(actor)
-            except ServiceError:
+                # Opening the next order can write to the store too (packing started). The
+                # person confirmed the completion, not that: it is asked about on its own.
+                with asked_separately():
+                    view = self.next(actor)
+            except StoreWriteUnconfirmed:
+                result.speech += ' אמרו "הזמנה הבאה" כדי להמשיך.'
+            except ServiceError as error:
+                if error.code != "no_next_order":
+                    raise
                 result.speech += " אין עוד הזמנות בתור."
             else:
                 result.navigated_to = view.fulfillment.id if view.fulfillment else None

@@ -120,18 +120,15 @@ class Packing:
     def execute(self, actor: Principal, fulfillment_id: int, request: ActionInput) -> ActionResult:
         context = self.context
         with context.db.session(write=True) as session:
-            if request.idempotency_key:
-                previous = session.get(ActionRequest, request.idempotency_key)
-                if previous is not None:
-                    if previous.actor != actor.id or previous.fingerprint != request.fingerprint(
-                        fulfillment_id
-                    ):
-                        raise ServiceError("idempotency_conflict")
-                    fulfillment = get_fulfillment(session, fulfillment_id)
-                    replay = ActionResult.model_validate(previous.response)
-                    replay.fulfillment = self.presenter.fulfillment(session, fulfillment, actor)
-                    return replay
+            replay = self._replay(session, actor, fulfillment_id, request)
+            if replay is not None:
+                return replay
             fulfillment = get_fulfillment(session, fulfillment_id, lock=True)
+            # The same request (a double tap, a resend) may have run while this one waited
+            # for the order: answer as it did, instead of applying the action a second time.
+            replay = self._replay(session, actor, fulfillment_id, request)
+            if replay is not None:
+                return replay
             outcome = self._apply(session, actor, fulfillment, request)
             result = ActionResult(
                 ok=True,
@@ -155,6 +152,24 @@ class Packing:
             session.flush()
             result.fulfillment = self.presenter.fulfillment(session, fulfillment, actor)
             return result
+
+    def _replay(
+        self, session: Session, actor: Principal, fulfillment_id: int, request: ActionInput
+    ) -> ActionResult | None:
+        """The answer this request got the first time, when its key was seen before."""
+        if not request.idempotency_key:
+            return None
+        previous = session.get(ActionRequest, request.idempotency_key)
+        if previous is None:
+            return None
+        if previous.actor != actor.id or previous.fingerprint != request.fingerprint(
+            fulfillment_id
+        ):
+            raise ServiceError("idempotency_conflict")
+        fulfillment = get_fulfillment(session, fulfillment_id)
+        replay = ActionResult.model_validate(previous.response)
+        replay.fulfillment = self.presenter.fulfillment(session, fulfillment, actor)
+        return replay
 
     # Dispatch.
 

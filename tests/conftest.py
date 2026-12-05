@@ -9,6 +9,7 @@ import pytest
 from teva_delivery.core.clock import ManualClock
 from teva_delivery.services.container import Services
 
+from .live import LiveStores
 from .support import START, build, make_settings
 
 
@@ -34,3 +35,11 @@ def services(tmp_path: Path, clock: ManualClock) -> Iterator[Services]:
     built = build(make_settings(tmp_path), clock)
     yield built
     built.context.db.dispose()
+
+
+@pytest.fixture
+def live(tmp_path: Path, clock: ManualClock) -> Iterator[LiveStores]:
+    """Live-mode stores over Konimbo faked in memory: ``live()`` is normal mode with writes."""
+    stores = LiveStores(tmp_path, clock)
+    yield stores
+    stores.close()
