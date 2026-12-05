@@ -44,7 +44,12 @@ from .views import ActionResult
 logger = logging.getLogger("teva_delivery.printing")
 
 CARGO_LABEL_HOST = "api-v2.cargo.co.il"
-CARGO_LABEL_PATH = "/labels/"
+# Cargo's label links: ``/labels/<date>/shipment_<number>_...pdf`` (the links Cargo gives
+# today) and ``/storage/shipmentLabels/<date>/shipments_<number>_...pdf`` (the example in
+# Cargo's API documentation). A label of several shipments is named after the first; this
+# service asks for one shipment at a time.
+CARGO_LABEL_PATHS = ("/labels/", "/storage/shipmentLabels/")
+CARGO_LABEL_NAMES = ("shipment_", "shipments_")
 
 
 def label_matches(url: str, shipment_number: str) -> bool:
@@ -55,10 +60,12 @@ def label_matches(url: str, shipment_number: str) -> bool:
         return False
     if parts.scheme != "https" or parts.hostname != CARGO_LABEL_HOST or parts.port is not None:
         return False
-    if parts.username or parts.password or not parts.path.startswith(CARGO_LABEL_PATH):
+    if parts.username or parts.password or not parts.path.startswith(CARGO_LABEL_PATHS):
         return False
     name = parts.path.rsplit("/", 1)[-1]
-    return name.startswith(f"shipment_{shipment_number}_") and name.endswith(".pdf")
+    return name.endswith(".pdf") and any(
+        name.startswith(f"{prefix}{shipment_number}_") for prefix in CARGO_LABEL_NAMES
+    )
 
 
 class Printing:

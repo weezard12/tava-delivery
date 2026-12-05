@@ -110,11 +110,9 @@ class Overview:
         cargo_missing: list[str] = []
         if providers.carrier is None:
             cargo_missing.append("TEVA_CARGO_TOKEN")
+        # The token alone prints labels; creating shipments (the cargo source) needs more.
         if not demo and config.shipment_source == "cargo":
-            if not settings.cargo_configured:
-                cargo_missing.append("TEVA_CARGO_CUSTOMER_CODE_EXPRESS")
-            if not settings.cargo_sender_complete:
-                cargo_missing.append("TEVA_CARGO_FROM_*")
+            cargo_missing.extend(settings.cargo_create_missing)
         printer_missing: list[str] = []
         if providers.printer is None:
             printer_missing.append("TEVA_PRINTER_URL")

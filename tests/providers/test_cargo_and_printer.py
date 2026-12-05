@@ -103,6 +103,98 @@ def test_a_label_that_is_not_a_link_is_refused() -> None:
     assert error.value.code == "label_unavailable"
 
 
+def test_a_label_is_asked_with_the_token_alone_as_cargos_documentation_shows() -> None:
+    bodies: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/shipments/print-label"
+        assert request.headers["authorization"] == "Bearer cargo-token"
+        bodies.append(json.loads(request.content))
+        return httpx.Response(201, json={"data": LABEL, "errors": False, "message": "ok"})
+
+    assert cargo(handler).label_url("5550001") == LABEL
+    assert bodies == [
+        {"shipment_ids": [5550001], "shipments_data": [{"shipmentId": 5550001, "products": []}]}
+    ]
+    assert "customer_code" not in json.dumps(bodies)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(422, json={"message": "The shipment ids must be a string."}),
+        httpx.Response(200, json={"errors": True, "data": None, "message": "bad"}),
+        httpx.Response(500, text="Server Error"),
+        httpx.Response(201, json={"errors": False, "data": None, "message": "no label"}),
+        httpx.Response(201, text="<html>"),
+    ],
+)
+def test_a_label_cargo_refuses_in_the_documented_form_is_asked_in_the_plugins(
+    answer: httpx.Response,
+) -> None:
+    bodies: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        if len(bodies) == 1:
+            return answer
+        return httpx.Response(200, json={"errors": None, "data": LABEL})
+
+    assert cargo(handler).label_url("5550001") == LABEL
+    assert bodies[1] == {"shipment_ids": "5550001"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (httpx.Response(401, json={"message": "Unauthenticated."}), "cargo_not_configured"),
+        (httpx.Response(404, json={"message": "Not found"}), "shipment_not_found"),
+    ],
+)
+def test_a_refused_key_or_an_unknown_shipment_is_asked_once(
+    answer: httpx.Response, code: str
+) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return answer
+
+    with pytest.raises(ProviderError) as error:
+        cargo(handler).label_url("5550001")
+    assert (error.value.code, len(calls)) == (code, 1)
+
+
+def test_a_label_request_without_an_answer_is_not_asked_again() -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(ProviderError) as error:
+        cargo(handler).label_url("5550001")
+    assert (error.value.code, error.value.sent, len(calls)) == ("cargo_unavailable", False, 1)
+
+
+def test_when_both_label_forms_fail_the_last_answer_is_reported() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(json.loads(request.content)["shipment_ids"], list):
+            return httpx.Response(500, text="Server Error")
+        return httpx.Response(200, json={"errors": ["no such label"], "data": None})
+
+    with pytest.raises(ProviderError) as error:
+        cargo(handler).label_url("5550001")
+    assert (error.value.code, error.value.sent) == ("cargo_rejected", False)
+
+    def no_link(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"errors": False, "data": "not a link"})
+
+    with pytest.raises(ProviderError) as error:
+        cargo(no_link).label_url("5550001")
+    assert error.value.code == "label_unavailable"
+
+
 def printer(handler: Any, token: str = "") -> PrinterClient:
     return PrinterClient("http://printer:8000", token=token, transport=httpx.MockTransport(handler))
 

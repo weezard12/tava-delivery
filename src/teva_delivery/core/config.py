@@ -158,8 +158,13 @@ class Settings(BaseSettings):
     # per request, only while the budget keeps room for the import).
     stock_sync_minutes: float = Field(default=10, ge=0, le=1440)
 
-    # Cargo, the courier (API v2, the one Cargo's own plugins use).
+    # Cargo, the courier (API v2, the one Cargo's own plugins use). The token alone prints the
+    # labels of shipments that already exist (the ``konimbo`` source: Konimbo creates them).
     cargo_token: SecretStr = SecretStr("")
+    # Only for the ``cargo`` source, where this service creates the shipments itself: the
+    # switch that lets it, the account's customer codes and the sender's address. Cargo asks
+    # for a customer code only to create a shipment and to tell a shipment's status; without
+    # one, numbers are linked unchecked and delivery is not followed, but labels still print.
     cargo_writes: bool = False
     cargo_customer_code_express: int | None = Field(default=None, ge=1)
     cargo_customer_code_box: int | None = Field(default=None, ge=1)
@@ -367,10 +372,15 @@ class Settings(BaseSettings):
         return str(self.konimbo_mock_url).rstrip("/") if self.konimbo_mock_url else ""
 
     @property
-    def cargo_configured(self) -> bool:
-        return bool(self.cargo_token.get_secret_value()) and (
-            self.cargo_customer_code_express is not None or self.cargo_customer_code_box is not None
-        )
+    def cargo_create_missing(self) -> list[str]:
+        """The settings creating shipments needs besides the token (the ``cargo`` source).
+        Printing labels needs none of them."""
+        missing: list[str] = []
+        if self.cargo_customer_code_express is None:
+            missing.append("TEVA_CARGO_CUSTOMER_CODE_EXPRESS")
+        if not self.cargo_sender_complete:
+            missing.append("TEVA_CARGO_FROM_*")
+        return missing
 
     @property
     def cargo_sender_complete(self) -> bool:

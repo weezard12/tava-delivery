@@ -11,6 +11,7 @@ from teva_delivery.core.clock import ManualClock
 from teva_delivery.core.config import StoreKind
 from teva_delivery.domain.enums import Action, FulfillmentState, JobKind, JobState, PrintMode
 from teva_delivery.domain.errors import ServiceError
+from teva_delivery.domain.ports import ShipmentStatus
 from teva_delivery.persistence.database import Database
 from teva_delivery.persistence.models import Job, Order, PrintJob, WorkSession
 from teva_delivery.providers.demo import DemoCarrier, DemoPrinter, DemoStore
@@ -251,6 +252,68 @@ def test_a_label_that_finishes_the_order_is_confirmed_before_it_prints(
     assert len(printer.printed) == 1
     settle(normal, clock)
     assert normal.work.show(DANA, view.id).state is FulfillmentState.COMPLETED
+
+
+class StatusRecordingCarrier(DemoCarrier):
+    def __init__(self) -> None:
+        super().__init__()
+        self.status_calls = 0
+        self.labels: list[str] = []
+
+    def get_status(self, external_id: str, customer_code: int) -> ShipmentStatus:
+        self.status_calls += 1
+        return super().get_status(external_id, customer_code)
+
+    def label_url(self, external_id: str) -> str:
+        self.labels.append(external_id)
+        return super().label_url(external_id)
+
+
+def test_konimbos_shipments_print_with_the_cargo_token_alone(
+    build_live: Build, clock: ManualClock
+) -> None:
+    normal = build_live(labels=True)
+    carrier = StatusRecordingCarrier()
+    normal.context.providers.carrier = carrier
+    settings = normal.context.settings
+    assert settings.cargo_customer_code_express is None
+    assert settings.cargo_customer_code_box is None
+    assert not settings.cargo_sender_complete and not settings.cargo_writes
+    info = normal.overview.info()
+    assert (info.cargo.ready, info.cargo.missing, info.cargo.writes) == (True, [], False)
+    assert info.printer.ready
+    with request_scope(confirmed=True):
+        view = opened(normal)
+        pack_everything(normal, DANA, view)
+        act(normal, DANA, view.id, Action.COMPLETE_ORDER)
+        settle(normal, clock)
+        shipment = normal.work.show(DANA, view.id).shipment
+        assert shipment is not None and shipment.external_id is not None
+        act(normal, DANA, view.id, Action.PRINT_SHIPPING_LABEL, print_mode=PrintMode.MANUAL)
+    settle(normal, clock)
+    assert normal.work.show(DANA, view.id).state is FulfillmentState.COMPLETED
+    assert carrier.labels == [shipment.external_id]
+    # Without a customer code Cargo is never asked for a status; the label did not need one.
+    assert carrier.status_calls == 0
+    assert normal.shipments.sync_statuses() == 0
+
+
+def test_creating_shipments_says_what_it_needs_besides_the_token(build_live: Build) -> None:
+    normal = build_live(labels=True, shipment_source="cargo", cargo_customer_code_box=77)
+    assert normal.overview.info().cargo.missing == [
+        "TEVA_CARGO_CUSTOMER_CODE_EXPRESS",
+        "TEVA_CARGO_FROM_*",
+    ]
+    ready = build_live(
+        labels=True,
+        shipment_source="cargo",
+        cargo_customer_code_express=1234,
+        cargo_from_street="התעשייה",
+        cargo_from_street_number="1",
+        cargo_from_city="כרכור",
+        cargo_from_phone="046000000",
+    )
+    assert ready.overview.info().cargo.missing == []
 
 
 def test_a_reprint_writes_nothing_and_asks_nothing(build_live: Build, clock: ManualClock) -> None:
