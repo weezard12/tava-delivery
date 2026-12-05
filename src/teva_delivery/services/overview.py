@@ -6,21 +6,29 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from .. import __version__
-from ..domain.enums import ACTIVE_JOB_STATES, CATEGORY_LABELS, JobState
+from ..domain.enums import (
+    ACTIVE_JOB_STATES,
+    CATEGORY_LABELS,
+    FulfillmentState,
+    JobKind,
+    JobState,
+)
 from ..domain.errors import ProviderError, ServiceError, message_for
 from ..domain.hebrew.commands import HelpText
 from ..domain.identity import Principal
 from ..domain.ports import PrintCredentials
-from ..persistence.models import Job, StatusOption, SyncRun
+from ..persistence.models import Job, Order, StatusOption, SyncRun
 from .context import Context
 from .presenter import job_view
 from .records import audit
 from .sync import Sync
-from .views import InfoView, Readiness, SyncRunView, SyncView
+from .views import InfoView, Readiness, SyncRunView, SyncView, TrialOrder, TrialView
 from .warehouse_config import WarehouseConfig
 
 RECENT_RUNS = 20
 LISTED_JOBS = 50
+# The jobs that write to Konimbo or order a Cargo shipment.
+WRITING_JOBS = (JobKind.KONIMBO_STATUS, JobKind.KONIMBO_NOTE, JobKind.CARGO_CREATE_SHIPMENT)
 
 
 class StatusOptionView(BaseModel):
@@ -53,6 +61,42 @@ class Overview:
     def __init__(self, context: Context, sync: Sync) -> None:
         self.context = context
         self.sync = sync
+
+    def trial(self, orders: frozenset[str]) -> TrialView:
+        """The orders of a trial of normal mode, and where each stands once imported."""
+        with self.context.db.session() as session:
+            found = {
+                row.id: row for row in session.scalars(select(Order).where(Order.id.in_(orders)))
+            }
+            listed: list[TrialOrder] = []
+            for order_id in sorted(orders):
+                row = found.get(order_id)
+                package = row.fulfillment if row is not None else None
+                listed.append(
+                    TrialOrder(
+                        id=order_id,
+                        fulfillment_id=package.id if package is not None else None,
+                        state=FulfillmentState(package.state) if package is not None else None,
+                    )
+                )
+            return TrialView(orders=listed)
+
+    def waiting_writes(self) -> int:
+        """Writes to the real store recorded in this store's database that were not sent yet:
+        those of other orders during a trial, and all of them while another mode is served."""
+        context = self.context
+        if context.store_dry_run:
+            return 0
+        query = select(func.count(Job.id)).where(
+            Job.state.in_(list(ACTIVE_JOB_STATES)),
+            Job.kind.in_(list(WRITING_JOBS)),
+            Job.dry_run.is_(False),
+        )
+        on_trial = context.trial_orders
+        if on_trial is not None:
+            query = query.where(Job.order_id.not_in(on_trial) | Job.order_id.is_(None))
+        with context.db.session() as session:
+            return int(session.scalar(query) or 0)
 
     def info(self) -> InfoView:
         context = self.context

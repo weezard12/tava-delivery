@@ -32,7 +32,7 @@ from ..domain.enums import (
     ShipmentState,
     ShippingProfile,
 )
-from ..domain.errors import message_for
+from ..domain.errors import ServiceError, message_for
 from ..domain.identity import SYSTEM_ACTOR
 from ..domain.ports import StoreOrder
 from ..persistence.models import Fulfillment, Job, Order, PrintJob, Shipment
@@ -162,7 +162,10 @@ def store_job(
     delay: float = 0,
     reverts_id: int | None = None,
 ) -> Job:
-    """Record a Konimbo write. In normal mode a person must have confirmed it."""
+    """Record a Konimbo write. In normal mode a person must have confirmed it, and during a
+    trial only the trial's orders are written to (``services/trial.py``)."""
+    if not context.in_trial([order_id]):
+        raise ServiceError("trial_other_order")
     dry_run = context.store_dry_run
     if not dry_run and find_job(session, key) is None:
         require(session, context, [store_effect(purpose, order_id, title)])

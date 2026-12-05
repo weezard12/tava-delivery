@@ -304,6 +304,11 @@ class StoreJobs:
                 job.attempts -= 1
                 retry_later(job, "store_switched", now, timedelta())
                 return None
+            if not context.in_trial([str(job.payload["order_id"])]):
+                # A trial began (or changed) while this job was running: it waits, unsent.
+                job.attempts -= 1
+                retry_later(job, "trial_other_order", now, timedelta())
+                return None
             payload = dict(job.payload)
             reverts_id = payload.get("reverts_id")
             if reverts_id is not None:

@@ -1,6 +1,6 @@
 """Request bodies. Responses are the service views (``services/views.py``)."""
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -81,3 +81,8 @@ class StoreBody(Body):
     only) or normal mode ("konimbo": the real Konimbo with writes, each confirmed first)."""
 
     store: Literal["mock", "safe", "konimbo"]
+    # Normal mode only, as a trial: the order numbers it is opened for (one package). Every
+    # other order stays locked and untouched. Left out: normal mode for every order.
+    trial_orders: list[Annotated[str, Field(min_length=1, max_length=20)]] | None = Field(
+        default=None, max_length=10
+    )

@@ -175,6 +175,8 @@ class QueueItem(BaseModel):
     review_reason: str | None
     skip_reason: str | None
     problem: str | None
+    # Normal mode on trial: this package is not the trial's, so it cannot be opened now.
+    locked: bool = False
 
 
 class QueueCount(BaseModel):
@@ -381,6 +383,23 @@ class StoreChoice(BaseModel):
     missing: list[str]
     # Why it is not running although configured: "database_unavailable".
     note: str | None = None
+    # Normal mode: writes recorded earlier that still wait in its database. They are sent
+    # when normal mode is chosen for every order (each checked against the order first).
+    waiting_writes: int = 0
+
+
+class TrialOrder(BaseModel):
+    """One order of a trial, and where it stands once it was imported."""
+
+    id: str
+    fulfillment_id: int | None = None
+    state: FulfillmentState | None = None
+
+
+class TrialView(BaseModel):
+    """Normal mode on trial: the only orders that can be opened and written to."""
+
+    orders: list[TrialOrder]
 
 
 class InfoView(BaseModel):
@@ -400,6 +419,8 @@ class InfoView(BaseModel):
     stores: list[StoreChoice] = Field(default_factory=list)
     # The store served now asks a person before each write (normal mode).
     confirm_store_writes: bool = False
+    # Normal mode is on trial: only these orders can be worked on; the rest are locked.
+    trial: TrialView | None = None
     cargo: Readiness
     printer: Readiness
     speech: Readiness

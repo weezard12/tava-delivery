@@ -24,6 +24,7 @@ from .providers.factory import (
     build_safe_providers,
     close_providers,
 )
+from .providers.konimbo import KonimboClient
 from .providers.workspace_auth import auth_client
 from .services.container import Services, build_services
 from .services.context import Context, Providers
@@ -63,6 +64,9 @@ def create_app(
     context.events = bus.for_store(context.store_kind)
     own_providers = providers is None
     context.providers = providers or build_providers(config, clock, context.config)
+    if isinstance(context.providers.store, KonimboClient):
+        # The client itself refuses a write to an order outside a trial of normal mode.
+        context.providers.store.guard_writes(context.may_write)
     mock: Services | None = None
     if config.konimbo_mock_configured:
         mock_context = Context(

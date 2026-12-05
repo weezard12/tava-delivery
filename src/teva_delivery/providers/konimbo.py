@@ -359,6 +359,7 @@ class KonimboClient:
         self._token = token
         self._budget = budget if isinstance(budget, RequestBudget) else RequestBudget(budget, clock)
         self.read_only = read_only
+        self._may_write: Callable[[str], bool] | None = None
         if read_only:
             transport = ReadOnlyTransport(
                 transport or httpx.HTTPTransport(trust_env=False),
@@ -381,6 +382,11 @@ class KonimboClient:
     def budget(self) -> RequestBudget:
         """The token's request budget, for another client of the same token to share."""
         return self._budget
+
+    def guard_writes(self, may_write: Callable[[str], bool]) -> None:
+        """Ask ``may_write`` with the order's number before each write. Normal mode on trial
+        lets out writes to the trial's orders only, whatever the rest of the service asked."""
+        self._may_write = may_write
 
     def close(self) -> None:
         self._client.close()
@@ -556,6 +562,8 @@ class KonimboClient:
     ) -> StoreOrder:
         if self.read_only:
             raise ProviderError("konimbo_read_only", sent=False)
+        if self._may_write is not None and not self._may_write(order_id):
+            raise ProviderError("trial_other_order", sent=False)
         status: dict[str, str] = {"status_option_title": title, "username": username}
         if comment:
             status["comment"] = comment

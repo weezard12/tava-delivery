@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..core.logging import store
 from ..domain.enums import ACTIVE_JOB_STATES, JobKind, JobState
-from ..persistence.models import ActionRequest, Job, Utterance
+from ..persistence.models import ActionRequest, Job, Order, Utterance
 from .context import Context
 
 logger = logging.getLogger("teva_delivery.worker")
@@ -128,19 +128,30 @@ class Worker:
             return None
         with context.db.session(write=True) as session:
             now = context.now()
-            due = session.scalars(
-                select(Job)
-                .where(
+            query = select(Job).where(
+                or_(
+                    and_(Job.state == JobState.PENDING, Job.run_after <= now),
+                    and_(Job.state == JobState.RUNNING, Job.lease_until < now),
+                )
+            )
+            trial = context.trial_orders
+            if trial is not None:
+                # The jobs of other orders wait; they must not fill the round either.
+                packages = select(Order.fulfillment_id).where(Order.id.in_(trial))
+                query = query.where(
                     or_(
-                        and_(Job.state == JobState.PENDING, Job.run_after <= now),
-                        and_(Job.state == JobState.RUNNING, Job.lease_until < now),
+                        Job.order_id.in_(trial),
+                        and_(Job.order_id.is_(None), Job.fulfillment_id.in_(packages)),
                     )
                 )
-                .order_by(Job.id)
-                .limit(50)
-                .with_for_update(skip_locked=True)
+            due = session.scalars(
+                query.order_by(Job.id).limit(50).with_for_update(skip_locked=True)
             ).all()
             for job in due:
+                if self._outside_trial(session, job):
+                    # Normal mode on trial: only the trial's orders are worked on. The rest
+                    # wait, however long ago they were recorded.
+                    continue
                 if job.order_id is not None and self._waits_for_earlier(session, job):
                     continue
                 if job.attempts >= job.max_attempts:
@@ -161,6 +172,17 @@ class Worker:
                 job.updated_at = now
                 return job.id
         return None
+
+    def _outside_trial(self, session: Session, job: Job) -> bool:
+        context = self.context
+        if context.trial_orders is None:
+            return False
+        if job.order_id is not None and not context.in_trial([job.order_id]):
+            return True
+        if job.fulfillment_id is None:
+            return job.order_id is None
+        orders = session.scalars(select(Order.id).where(Order.fulfillment_id == job.fulfillment_id))
+        return not context.in_trial(orders)
 
     def _waits_for_earlier(self, session: Session, job: Job) -> bool:
         """Konimbo writes for one order run in order. Reading the shipment back never waits."""

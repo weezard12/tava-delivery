@@ -30,8 +30,9 @@ def info(stores: StoresDep, actor: Actor) -> InfoView:
 @router.put("/store")
 def switch_store(stores: StoresDep, actor: Admin, body: StoreBody) -> InfoView:
     """Serve the mock store, safe mode or normal mode on every screen (admins). Normal mode
-    needs the Konimbo token; each of its writes to the store still waits for a confirmation."""
-    return stores.switch(actor, body.store)
+    needs the Konimbo token; each of its writes to the store still waits for a confirmation.
+    With ``trial_orders`` normal mode is opened for those orders only (one package)."""
+    return stores.switch(actor, body.store, trial_orders=body.trial_orders)
 
 
 @router.post("/store/mock/reset")

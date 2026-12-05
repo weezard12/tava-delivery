@@ -1,6 +1,6 @@
 """The shared pieces every service uses: settings, the database, the clock and the providers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -46,6 +46,9 @@ class Context:
     # settings screen: its writes then reach Konimbo without TEVA_KONIMBO_WRITES. Set by
     # ``Stores``.
     normal_mode: Callable[[], bool] = lambda: False
+    # Normal mode on trial: the orders it may work on and write to, the only ones. ``None``:
+    # no such limit. Set by ``Stores``.
+    trial: Callable[[], frozenset[str] | None] = lambda: None
     runtime: RuntimeConfig = field(init=False)
 
     def __post_init__(self) -> None:
@@ -91,6 +94,22 @@ class Context:
         reaches Konimbo or Cargo) wait until an admin chooses normal mode again, so nothing
         reaches the real store while safe mode or the mock store is on the screens."""
         return self.store_kind == "konimbo" and not self.serving()
+
+    @property
+    def trial_orders(self) -> frozenset[str] | None:
+        """Normal mode on trial (``services/trial.py``): an admin opened it for these orders
+        only, to see the real integration work on one package before every order is open.
+        Everything else in the real store stays untouched. ``None``: there is no trial."""
+        return self.trial() if self.store_kind == "konimbo" else None
+
+    def in_trial(self, order_ids: Iterable[str]) -> bool:
+        """Whether every one of these orders may be worked on and written to now."""
+        allowed = self.trial_orders
+        return allowed is None or all(order_id in allowed for order_id in order_ids)
+
+    def may_write(self, order_id: str) -> bool:
+        """The last check before a write leaves for Konimbo (the client asks it)."""
+        return self.in_trial([order_id])
 
     @property
     def confirms_store_writes(self) -> bool:
