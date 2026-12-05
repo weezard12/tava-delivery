@@ -9,7 +9,7 @@ its own progress. Everything here comes from Konimbo's published API v1 document
 
 | Call | Used for |
 | --- | --- |
-| `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page by the `X-Pagination-Links` header, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
+| `GET /orders?status_option_title=…&payment_status=…&attributes=…&page=…` | The import: one listing per stage status (with `payment_status` when every stage of that status takes paid orders only), every page using Konimbo's pagination headers, no date limit. A `404` ("No results found", as Konimbo documents) is an empty listing. |
 | `GET /orders/{id}?attributes=…` | Reading one order back: before a retried write, when looking for the Cargo shipment number. |
 | `PUT /orders/{id}` with `{"order": {"statuses": [{"status_option_title", "username", "comment"}]}}` | Appending a status line. |
 | `GET /items/{id}?attributes=id,title,images` | A product picture for packing, a few per sync. |
