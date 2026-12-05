@@ -40,7 +40,9 @@ would have to map to the Cargo point ID that `shipments/create` takes (`box_poin
 ## Keys and access
 
 - Konimbo API token (`TEVA_KONIMBO_TOKEN`).
-- Cargo API token and customer codes (`TEVA_CARGO_TOKEN`, `_CUSTOMER_CODE_EXPRESS`, `_BOX`).
+- Cargo API token (`TEVA_CARGO_TOKEN`): enough for labels. The customer codes
+  (`_CUSTOMER_CODE_EXPRESS`, `_BOX`) only if the service should create shipments, or check
+  numbers with Cargo and follow delivery.
 - The workspace sign-in key (`TEVA_AUTH_DELIVERY_KEY` in teva-media-master, the same value as
   `TEVA_AUTH_SERVICE_KEY`).
 - Optional: an Anthropic API key for the AI fallback.

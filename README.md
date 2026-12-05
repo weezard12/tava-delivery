@@ -25,12 +25,12 @@ fact, Cargo is the courier, and labels print through `teva-printer`. The screen 
   המוצר האחרון", "תדפיס מדבקה", "עבור להזמנה הבאה". Speech is recognised by a local service;
   a deterministic Hebrew parser turns it into actions; an ambiguous product is asked about.
 - **Completion.** Konimbo's Cargo integration sends the order to Cargo when its status changes,
-  so by default the service sets that status and reads the shipment number back from the
-  order. With the `cargo` source, the warehouse's chosen flow (`deploy/setup-cargo.sh`), the
-  service creates the shipment itself when packing ends and nobody presses שידור in Konimbo,
-  except for pickup points. The label comes from Cargo and is never generated here. Then the
-  order is marked as waiting for pickup. A finished order is never shipped or printed again
-  without an explicit reprint.
+  so by default the service sets that status (or leaves it to the office) and reads the
+  shipment number back from the order. The label comes from Cargo, asked for with the Cargo API
+  key alone (`deploy/setup-cargo.sh`), and is never generated here. With the `cargo` source
+  the service creates the shipment itself when packing ends, which also needs Cargo's customer
+  code and the sender's address. Then the order is marked as waiting for pickup. A finished
+  order is never shipped or printed again without an explicit reprint.
 - **Safety.** Every external write is an outbox job, recorded with its cause and retried with
   a read-back first, so nothing is written twice. Duplicate orders are grouped and shown to a
   person; nothing is merged automatically. Live mode writes nothing to Konimbo or Cargo until
