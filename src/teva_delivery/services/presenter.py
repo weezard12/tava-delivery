@@ -13,7 +13,6 @@ from ..domain.enums import (
     Action,
     Category,
     FulfillmentState,
-    JobKind,
     JobState,
     LineStatus,
     NoteKind,
@@ -39,6 +38,7 @@ from ..persistence.models import (
 from ..providers.product_images import Picture
 from .completion import Completion, latest_shipment, prints_for
 from .context import Context
+from .jobs import retryable_store_job
 from .records import held_by, jobs_for
 from .views import (
     ClarificationView,
@@ -54,10 +54,6 @@ from .views import (
     ShipmentView,
 )
 from .warehouse_config import WarehouseConfig
-
-RETRYABLE_KINDS = frozenset(
-    {JobKind.KONIMBO_STATUS, JobKind.KONIMBO_NOTE, JobKind.KONIMBO_FIND_SHIPMENT}
-)
 
 
 def item_key(line: Line) -> str | None:
@@ -134,7 +130,6 @@ def holder_view(fulfillment: Fulfillment, viewer: Principal, now: datetime) -> H
 
 
 def job_view(job: Job) -> JobView:
-    retryable = job.kind in RETRYABLE_KINDS and job.state in (JobState.FAILED, JobState.UNCERTAIN)
     return JobView(
         id=job.id,
         kind=job.kind,
@@ -147,7 +142,7 @@ def job_view(job: Job) -> JobView:
         purpose=job.payload.get("purpose"),
         created_at=job.created_at,
         updated_at=job.updated_at,
-        retryable=retryable,
+        retryable=retryable_store_job(job),
     )
 
 

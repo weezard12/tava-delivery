@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from . import events, logs, office, packing, stock
+from . import events, history, logs, office, packing, stock
 
 
 def build_router() -> APIRouter:
@@ -11,5 +11,6 @@ def build_router() -> APIRouter:
     router.include_router(office.router)
     router.include_router(events.router)
     router.include_router(logs.router)
+    router.include_router(history.router)
     router.include_router(stock.router)
     return router

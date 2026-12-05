@@ -603,3 +603,121 @@ def test_without_the_mock_store_there_is_nothing_to_reset(setup: Setup) -> None:
     with TestClient(setup.app(mock=False)) as plain:
         refused = plain.post("/api/v1/store/mock/reset", json={}, headers=headers(ADMIN_TOKEN))
     assert (refused.status_code, refused.json()["code"]) == (409, "store_unavailable")
+
+
+@pytest.mark.parametrize("office_changed_history", [False, True])
+def test_history_and_confirmed_undo(setup: Setup, office_changed_history: bool) -> None:
+    app = setup.app(konimbo_status_preparing="בהכנה במחסן")
+    with TestClient(app) as client:
+        primary = stores_of(app).primary
+        assert switch(client, "konimbo")[0] == 200
+        primary.sync.run()
+        admin = headers(ADMIN_TOKEN)
+        confirmed = {**admin, "X-Teva-Confirm-Store": "yes"}
+        work = client.post("/api/v1/work/next", headers=confirmed).json()["fulfillment"]
+        order_id, fulfillment_id = work["orders"][0]["id"], work["id"]
+
+        def writes() -> list[dict[str, Any]]:
+            response = client.get(
+                "/api/v1/history/writes",
+                params={"order_id": order_id, "store": "konimbo"},
+                headers=admin,
+            )
+            assert response.status_code == 200
+            return list(response.json()["entries"])
+
+        assert client.get("/api/v1/history/writes", headers=headers()).status_code == 403
+        assert client.get("/api/v1/history/packages", headers=headers()).status_code == 403
+        [queued] = writes()
+        assert queued["delivery"] == "not_sent"
+        primary.worker.drain()
+        [original] = writes()
+        assert original["delivery"] == "confirmed"
+        assert original["before_status"] == "הזמנה חדשה"
+        assert original["observed_status"] == "בהכנה במחסן"
+        assert original["send_attempts"] == 1 and original["first_sent_at"]
+        assert original["requested_by"] == "manager"
+        assert original["undo_blocked"] is None
+        assert "comment" not in original and "payload" not in original
+
+        undo_path = f"/api/v1/history/writes/{original['id']}/undo"
+        body = {"store": "konimbo"}
+        assert client.post(undo_path, json=body, headers=headers()).status_code == 403
+        prompt = client.post(undo_path, json=body, headers=admin)
+        assert prompt.status_code == 409 and prompt.json()["code"] == "store_write_unconfirmed"
+        assert "הזמנה חדשה" in prompt.json()["effects"][0]["text"]
+        assert writes()[0]["undo_id"] is None
+
+        requested = client.post(undo_path, json=body, headers=confirmed)
+        assert requested.status_code == 202
+        assert client.post(undo_path, json=body, headers=confirmed).json() == requested.json()
+        undo_id = requested.json()["job_id"]
+
+        assert switch(client, "safe")[0] == 200
+        assert (
+            client.post(undo_path, json=body, headers=confirmed).json()["code"] == "store_switched"
+        )
+        assert primary.worker.drain() == 0
+        assert writes()[0]["id"] == undo_id
+        response = client.get(
+            "/api/v1/history/packages",
+            params={"store": "konimbo", "order_id": order_id},
+            headers=admin,
+        )
+        assert response.status_code == 200
+        [package] = response.json()["entries"]
+        assert package["id"] == fulfillment_id
+        detail = client.get(
+            f"/api/v1/history/packages/{fulfillment_id}",
+            params={"store": "konimbo"},
+            headers=admin,
+        ).json()
+        assert [event["kind"] for event in detail["events"]["entries"]] == ["claimed"]
+        assert detail["transitions"][0]["to_state"] == "packing"
+
+        if office_changed_history:
+            # Even an office note that leaves the status title the same invalidates the snapshot.
+            setup.konimbo.append_statuses(
+                order_id,
+                [
+                    {
+                        "status_option_title": "הערת משרד",
+                        "username": "office",
+                        "comment": "טיפול משרדי",
+                    }
+                ],
+            )
+        assert switch(client, "konimbo")[0] == 200
+        primary.worker.drain()
+        reversal, original = writes()
+        assert reversal["reverts_id"] == original["id"]
+        assert original["undo_id"] == undo_id
+        provider_order = setup.konimbo.order(order_id)
+        assert provider_order is not None
+        puts = setup.konimbo_requests.count(f"PUT /v1/orders/{order_id}")
+        if office_changed_history:
+            assert (puts, provider_order["status_option_title"]) == (1, "בהכנה במחסן")
+            assert reversal["state"] == original["undo_state"] == "failed"
+            assert reversal["delivery"] == "not_sent" and reversal["error_message"]
+            assert (
+                client.post(
+                    f"/api/v1/jobs/{undo_id}/retry",
+                    headers=confirmed,
+                ).json()["code"]
+                == "job_not_retryable"
+            )
+        else:
+            assert (puts, provider_order["status_option_title"]) == (2, "הזמנה חדשה")
+            assert reversal["state"] == original["undo_state"] == "succeeded"
+            assert reversal["delivery"] == "confirmed"
+        with primary.context.db.session() as session:
+            actions = session.scalars(
+                select(AuditEvent.action)
+                .where(AuditEvent.action.like("konimbo.undo_%"))
+                .order_by(AuditEvent.id)
+            ).all()
+        assert list(actions) == (
+            ["konimbo.undo_requested"]
+            if office_changed_history
+            else ["konimbo.undo_requested", "konimbo.undo_applied"]
+        )

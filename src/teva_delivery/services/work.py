@@ -243,7 +243,7 @@ class Work:
         fulfillment.skip_reason = None
         log_event(session, fulfillment, EventKind.CLAIMED, actor=actor.id, now=now)
         if not fulfillment.preparing_sent:
-            self.completion.on_claim(session, fulfillment)
+            self.completion.on_claim(session, fulfillment, actor=actor.id)
         changed(session, self.context.events, fulfillment, now)
 
     def _leave(self, session: Session, actor: Principal, fulfillment: Fulfillment) -> None:
@@ -292,6 +292,7 @@ class Work:
                 title=config.status_awaiting_inventory,
                 comment="",
                 key=f"inventory:{fulfillment.id}:{order.id}:{count + 1}",
+                actor=actor.id,
             )
         audit(session, "inventory.missing", actor=actor.id, now=now, fulfillment_id=fulfillment.id)
 
@@ -638,6 +639,7 @@ class Work:
                         title=order.origin_status,
                         comment="המלאי הגיע, ההזמנה חזרה לתור האריזה.",
                         key=f"restore:{fulfillment.id}:{order.id}:{count + 1}",
+                        actor=actor.id,
                     )
             audit(
                 session,
