@@ -250,7 +250,7 @@ orders, jobs and warehouse settings never meet.
 - **A trial of normal mode.** Normal mode can be opened for chosen orders only: up to ten
   order numbers, given with the choice (`PUT /api/v1/store` with `store: "konimbo"` and
   `trial_orders`). While the trial lasts every other order is locked. It is shown in the queue
-  but cannot be opened, packed, linked to a shipment or have a label printed
+  (`locked`, after the trial's packages, and not counted as ready) but cannot be opened, packed, linked to a shipment or have a label printed
   (`trial_other_order`); "next order" gives only the trial's packages; a package holding two
   orders needs both in the trial; and no job of another order is claimed or sent, the ones
   that were already waiting in normal mode's database included. The limit is checked where

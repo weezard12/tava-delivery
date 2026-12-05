@@ -293,3 +293,28 @@ def test_jobs_recorded_for_the_trial_order_before_it_began_are_sent(
     assert konimbo(normal).writes == [(order_id, PREPARING)]
     with normal.context.db.session() as session:
         assert session.scalars(select(Job)).one().state == JobState.SUCCEEDED
+
+
+def test_the_queue_counts_and_leads_with_what_the_trial_lets_be_packed(live: LiveStores) -> None:
+    normal = live()
+    before = normal.work.queue(DANA)
+    waiting = sum(count.ready for count in before.counts)
+    assert waiting > 1
+    last, last_order = ready(normal)[-1]
+
+    on_trial(normal, last_order)
+    during = normal.work.queue(DANA)
+    # One order can be packed, and the screen that offers to start says so.
+    assert sum(count.ready for count in during.counts) == 1
+    # The trial's package leads the list, and every package is still shown and counted.
+    assert during.items[0].id == last
+    assert [item.locked for item in during.items] == [False] + [True] * (len(during.items) - 1)
+    assert {item.id for item in during.items} == {item.id for item in before.items}
+    assert (during.total, during.review) == (before.total, before.review)
+
+    # An order of the trial that the import has not brought leaves nothing to pack.
+    on_trial(normal, "999999")
+    assert sum(count.ready for count in normal.work.queue(DANA).counts) == 0
+
+    open_to_all(normal)
+    assert normal.work.queue(DANA) == before

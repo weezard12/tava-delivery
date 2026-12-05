@@ -552,21 +552,22 @@ class Work:
                 Fulfillment.state.in_(list(LISTED)),
                 Fulfillment.orders.any(Order.in_scope.is_(True)),
             )
-            by_stage_and_state = {
-                (stage, state): count
-                for stage, state, count in session.execute(
-                    select(Fulfillment.category, Fulfillment.state, func.count(Fulfillment.id))
-                    .where(*visible)
-                    .group_by(Fulfillment.category, Fulfillment.state)
-                )
-            }
+            by_stage_and_state = self._counted(session, *visible)
+            # During a trial of normal mode only its packages can be packed: they are what
+            # "ready" counts, and they lead the list, where an admin looks for them.
+            on_trial = trial.packages(self.context, session)
+            workable = (
+                by_stage_and_state
+                if on_trial is None
+                else self._counted(session, *visible, Fulfillment.id.in_(on_trial))
+            )
             counts = [
                 QueueCount(
                     category=stage,
                     label=CATEGORY_LABELS[stage],
-                    ready=by_stage_and_state.get((stage, FulfillmentState.READY), 0),
+                    ready=workable.get((stage, FulfillmentState.READY), 0),
                     in_progress=sum(
-                        by_stage_and_state.get((stage, state), 0)
+                        workable.get((stage, state), 0)
                         for state in (
                             FulfillmentState.PACKING,
                             FulfillmentState.PAUSED,
@@ -586,7 +587,10 @@ class Work:
                 query = query.where(or_(Fulfillment.category == category, waiting))
             elif category is not None:
                 query = query.where(Fulfillment.category == category, ~waiting)
-            rows = session.scalars(query.order_by(*_queue_order()).limit(QUEUE_LIMIT)).all()
+            order = _queue_order()
+            if on_trial is not None:
+                order = (case((Fulfillment.id.in_(on_trial), 0), else_=1), *order)
+            rows = session.scalars(query.order_by(*order).limit(QUEUE_LIMIT)).all()
             return QueueView(
                 counts=counts,
                 awaiting_inventory=sum(
@@ -603,6 +607,18 @@ class Work:
                 konimbo=self._konimbo_counts(session),
                 items=[self.presenter.queue_item(item, actor) for item in rows],
             )
+
+    @staticmethod
+    def _counted(session: Session, *where: ColumnElement[bool]) -> dict[tuple[str, str], int]:
+        """How many packages each stage has in each state."""
+        return {
+            (stage, state): count
+            for stage, state, count in session.execute(
+                select(Fulfillment.category, Fulfillment.state, func.count(Fulfillment.id))
+                .where(*where)
+                .group_by(Fulfillment.category, Fulfillment.state)
+            )
+        }
 
     def _konimbo_counts(self, session: Session) -> KonimboQueueCounts | None:
         if self.context.store_kind not in ("safe", "konimbo"):

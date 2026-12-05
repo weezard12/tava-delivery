@@ -82,9 +82,16 @@ def test_normal_mode_opened_for_one_order_touches_nothing_else(store: Setup) -> 
         stores.primary.sync.run()
         listed = queue(client)
         assert sorted(listed) == sorted([TRIAL, *OTHERS])
-        # The whole queue is shown; everything but the trial's order is locked.
+        # The whole queue is shown; everything but the trial's order is locked, and the trial's
+        # order leads the list although the office's order has it last.
         assert [order for order, item in listed.items() if not item["locked"]] == [TRIAL]
-        assert list(listed).index(AHEAD) < list(listed).index(TRIAL)
+        assert next(iter(listed)) == TRIAL
+        assert listed[AHEAD]["category"] == "regular"
+        assert listed[TRIAL]["category"] == "self_pickup"
+        counted = client.get("/api/v1/queue", headers=PACKER).json()["counts"]
+        assert {count["category"]: count["ready"] for count in counted if count["ready"]} == {
+            "self_pickup": 1
+        }
         trial = info(client)["trial"]["orders"]
         assert trial == [{"id": TRIAL, "fulfillment_id": listed[TRIAL]["id"], "state": "ready"}]
 

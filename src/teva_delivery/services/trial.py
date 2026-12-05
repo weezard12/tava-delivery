@@ -23,8 +23,11 @@ each still checked against the order as it is in Konimbo at that moment), or ano
 import re
 from collections.abc import Iterable
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from ..domain.errors import ServiceError
-from ..persistence.models import Fulfillment
+from ..persistence.models import Fulfillment, Order
 from .context import Context
 
 # How many orders a trial may name: a package can hold a few orders packed together.
@@ -51,3 +54,14 @@ def covers(context: Context, fulfillment: Fulfillment) -> bool:
 def require(context: Context, fulfillment: Fulfillment) -> None:
     if not covers(context, fulfillment):
         raise ServiceError("trial_other_order")
+
+
+def packages(context: Context, session: Session) -> list[int] | None:
+    """The packages a trial lets be worked on; ``None`` when there is no trial."""
+    on_trial = context.trial_orders
+    if on_trial is None:
+        return None
+    candidates = session.scalars(
+        select(Fulfillment).where(Fulfillment.orders.any(Order.id.in_(on_trial)))
+    )
+    return [fulfillment.id for fulfillment in candidates if covers(context, fulfillment)]
